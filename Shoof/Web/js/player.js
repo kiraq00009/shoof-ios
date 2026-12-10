@@ -80,6 +80,37 @@
     });
     return out;
   }
+  /* a subtitle file from the viewer's own device (SRT / VTT / ASS): kept for this title only, with a timing nudge */
+  var ext = null;   // { cues, name, shift }
+  function parseAss(txt) {
+    var out = [];
+    function sec(s) { var p = s.trim().split(':').map(Number); return p[0] * 3600 + p[1] * 60 + p[2]; }
+    txt.replace(/\r/g, '').split('\n').forEach(function (line) {
+      if (line.indexOf('Dialogue:') !== 0) return;
+      var f = line.slice(9).split(','); if (f.length < 10) return;
+      var x = f.slice(9).join(',').replace(/\{[^}]*\}/g, '').replace(/\\N/gi, '\n').trim();
+      if (x) out.push({ a: sec(f[1]), b: sec(f[2]), x: x });
+    });
+    return out.sort(function (p, q) { return p.a - q.a; });
+  }
+  function readSubFile(file) {
+    if (!file) return;
+    if (file.size > 5e6) { osd(t('sub_bad')); return; }
+    var fr = new FileReader();
+    fr.onload = function () {
+      var buf = new Uint8Array(fr.result), txt = '';
+      /* most Arabic SRT files are not UTF-8 but Windows-1256 */
+      try { txt = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { try { txt = new TextDecoder('windows-1256').decode(buf); } catch (e2) { txt = ''; } }
+      txt = txt.replace(/^\uFEFF/, '');
+      var cs = /\[Events\]/i.test(txt) ? parseAss(txt) : parseVtt(txt.replace(/(\d\d:\d\d:\d\d),(\d{1,3})/g, '$1.$2'));
+      if (!cs.length) { osd(t('sub_bad')); return; }
+      ext = { cues: cs, name: file.name, shift: 0, key: o.type + o.id };
+      cueShown = null; drawCue(false); updateTracks();
+      osd(t('sub_loaded', { n: file.name.replace(/\.[^.]+$/, '') }));
+    };
+    fr.onerror = function () { osd(t('sub_bad')); };
+    fr.readAsArrayBuffer(file);
+  }
   function subPoll(gen) {
     if (!rx || gen !== cueGen || !open) return;
     var my = rx;
@@ -107,7 +138,10 @@
   function drawCue(clear) {
     var el = $('.sp-cue', root); if (!el) return;
     var txt = '';
-    if (!clear && rx && rx.si >= 0 && cues.length) {
+    if (!clear && ext) {
+      var at = T() - ext.shift;
+      for (var j = 0; j < ext.cues.length; j++) { var c = ext.cues[j]; if (c.a > at) break; if (at < c.b) txt = txt ? txt + '\n' + c.x : c.x; }
+    } else if (!clear && rx && rx.si >= 0 && cues.length) {
       var now = T();   // cues carry the film's own times
       for (var i = 0; i < cues.length; i++) if (cues[i].a <= now && now < cues[i].b) { txt = txt ? txt + '\n' + cues[i].x : cues[i].x; }
     }
@@ -117,7 +151,7 @@
     txt.split('\n').forEach(function (line, i) { if (i) el.appendChild(document.createElement('br')); var s = document.createElement('span'); s.textContent = line; el.appendChild(s); });
     el.classList.toggle('on', !!txt);
   }
-  setInterval(function () { if (open && rx) drawCue(false); }, 200);
+  setInterval(function () { if (open && (rx || ext)) drawCue(false); }, 200);
   /* ───────── sound: level the volume, or night mode (dialogue up, explosions down) ───────── */
   var snd = null, sndMode = (function () { try { return localStorage.getItem('shoof:snd') || 'std'; } catch (e) { return 'std'; } })();
   function sndGraph() {
@@ -209,22 +243,26 @@
           '<button class="sp-ib sp-ep" data-a="next" hidden>' + icon('next') + '</button>' +
           '<button class="sp-ib sp-lv" data-a="chlist">' + icon('list') + '</button>' +
           '<button class="sp-ib sp-lv" data-a="mv">' + icon('grid') + '</button>' +
+          '<button class="sp-ib sp-lv" data-a="pad">' + icon('pad') + '</button>' +
           '<button class="sp-ib" data-a="cc">' + icon('cc') + '</button>' +
           '<button class="sp-ib" data-a="menu">' + icon('sliders') + '</button>' +
           '<button class="sp-ib" data-a="pip">' + icon('pip') + '</button>' +
           '<button class="sp-ib" data-a="fs"><span class="i-fs">' + icon('fs') + '</span><span class="i-fsx">' + icon('fsx') + '</span></button>' +
         '</div></div>' +
       '<div class="sp-menu" hidden></div>' +
+      '<input type="file" class="sp-file" accept=".srt,.vtt,.ass,.ssa" hidden>' +
+      '<div class="sp-pad" hidden></div>' +
       '<aside class="sp-drawer" hidden><div class="sp-drawer-h"></div><div class="sp-drawer-l"></div></aside>' +
       '<div class="sp-mv" hidden></div>';
     document.getElementById('player-root').appendChild(root);
     v = $('video', root);
     v.volume = vol;
+    $('.sp-file', root).addEventListener('change', function () { readSubFile(this.files && this.files[0]); });
 
     root.addEventListener('click', function (e) {
       var b = e.target.closest('[data-a]');
       if (b) { act(b.getAttribute('data-a'), b); e.stopPropagation(); return; }
-      if (e.target.closest('.sp-menu, .sp-drawer, .sp-bottom, .sp-top, .sp-msg, .sp-next, .sp-mv')) return;
+      if (e.target.closest('.sp-menu, .sp-drawer, .sp-pad, .sp-bottom, .sp-top, .sp-msg, .sp-next, .sp-mv')) return;
       if (e.target.closest('.sp-tap')) return;
       if (matchMedia('(hover: none)').matches) { root.classList.toggle('idle'); return; }
       if (root.classList.contains('idle')) { wake(); return; }   // first click only brings the controls back
@@ -430,6 +468,7 @@
     $('.sp-ep', root).title = t(o.chan ? 'next_film' : 'next_ep'); $('.sp-ep', root).setAttribute('aria-label', $('.sp-ep', root).title);
     $$('[data-a=mv]', root).forEach(function (b) { b.hidden = !live || !o.list || o.list.length < 2 || !(o.account && o.account.max >= 2); b.title = t('multiview'); });
     $$('[data-a=chlist]', root).forEach(function (b) { b.hidden = !live || !o.list || o.list.length < 2; b.title = t('ch_list'); });
+    $$('[data-a=pad]', root).forEach(function (b) { b.hidden = !live || !o.list; b.title = t('ch_pad'); b.setAttribute('aria-label', b.title); });
     $('[data-a=pip]', root).hidden = !document.pictureInPictureEnabled;
     $('[data-a=pip]', root).title = t('pip'); $('[data-a=fs]', root).title = t('fullscreen'); $('[data-a=menu]', root).title = t('more');
     $('[data-a=cc]', root).title = t('subtitles');
@@ -449,7 +488,7 @@
   function updateTracks() {
     var hasA = rx ? rx.auds.length > 1 : hls ? hls.audioTracks.length > 1 : (v.audioTracks && v.audioTracks.length > 1);
     var hasS = rx ? rx.subs.length > 0 : hls ? hls.subtitleTracks.length > 0 : (v.textTracks && v.textTracks.length > 0);
-    $('[data-a=cc]', root).hidden = !(hasA || hasS);
+    $('[data-a=cc]', root).hidden = !(hasA || hasS || (o && o.type !== 'live'));
   }
 
   /* ───────── menus ───────── */
@@ -486,6 +525,13 @@
         if (v.textTracks && v.textTracks.length) { var sl = [{ g: 'nsub', v: -1, l: t('off'), on: true }]; for (var k = 0; k < v.textTracks.length; k++) { var on = v.textTracks[k].mode === 'showing'; if (on) sl[0].on = false; sl.push({ g: 'nsub', v: k, l: v.textTracks[k].label || v.textTracks[k].language || '#' + (k + 1), on: on }); } html += group(t('subtitles'), sl); }
       }
     }
+    if (kind === 'cc' && o.type !== 'live') {
+      html += group(t('sub_file'), [{ g: 'subfile', v: 'pick', l: ext ? ext.name : t('sub_choose'), on: !!ext }].concat(ext ? [{ g: 'subfile', v: 'off', l: t('sub_remove') }] : []));
+      if (ext) {
+        html += group(t('sub_shift', { n: (ext.shift > 0 ? '+' : '') + ext.shift.toFixed(1) }), [{ g: 'shift', v: -0.5, l: t('sub_earlier') }, { g: 'shift', v: 0.5, l: t('sub_later') }, { g: 'shift', v: 0, l: t('sub_reset') }]);
+        if (!(rx && rx.subs.length)) { var sz2 = root.getAttribute('data-cue') || 'm'; html += group(t('sub_size'), [['s', t('small')], ['m', t('medium')], ['l', t('large')]].map(function (z) { return { g: 'cue', v: z[0], l: z[1], on: sz2 === z[0] }; })); }
+      }
+    }
     m.innerHTML = html;
     m.hidden = false;
     $$('.sp-opt', m).forEach(function (b) { b.onclick = function (e) { e.stopPropagation(); pick(b.getAttribute('data-g'), Number(b.getAttribute('data-v')) || (b.getAttribute('data-v') === '0' ? 0 : b.getAttribute('data-v'))); menu(kind); menu(kind); }; });
@@ -507,6 +553,11 @@
     }
     else if (g === 'snd') { setSound(val); osd(t('snd_' + val)); }
     else if (g === 'cue') { root.setAttribute('data-cue', val); try { localStorage.setItem('shoof:cue', val); } catch (e) {} }
+    else if (g === 'subfile') {
+      if (val === 'off') { ext = null; cueShown = null; drawCue(true); osd(t('sub_removed')); }
+      else { var fi = $('.sp-file', root); fi.value = ''; fi.click(); }
+    }
+    else if (g === 'shift') { if (ext) { ext.shift = Number(val) === 0 ? 0 : Math.round((ext.shift + Number(val)) * 10) / 10; cueShown = null; osd(t('sub_shift', { n: (ext.shift > 0 ? '+' : '') + ext.shift.toFixed(1) })); } }
     else if (g === 'nsub') { for (var k = 0; k < v.textTracks.length; k++) v.textTracks[k].mode = k === Number(val) ? 'showing' : 'disabled'; }
   }
   function setSleep(min) {
@@ -523,14 +574,86 @@
     var n = (o.index + d + o.list.length) % o.list.length;
     toChannel(n);
   }
-  function toChannel(n) {
+  function digit(d) {
+    if (digitBuf.length >= 5) return;
+    digitBuf += d; osd(digitBuf); paintPad(); clearTimeout(digitT);
+    digitT = setTimeout(numberGo, 1300);
+  }
+  function numberGo() {
+    clearTimeout(digitT);
+    var want = Number(digitBuf); digitBuf = ''; paintPad();
+    if (!want) return;
+    var idx = -1; o.list.forEach(function (c, i) { if (idx < 0 && Number(c.no) === want) idx = i; });
+    if (idx >= 0) { toChannel(idx); return; }
+    /* not in this list: the provider's own number, anywhere in the account */
+    var my = o;
+    osd(t('ch_finding', { n: want }));
+    (o.api ? o.api('/api/chno?n=' + want) : Promise.reject()).then(function (j) {
+      if (my !== o || !open) return;
+      if (!j || j._status !== 200 || !j.cat) throw 0;
+      return o.api('/api/items?type=live&lim=300&cat=' + encodeURIComponent(j.cat)).then(function (L) {
+        if (my !== o || !open) return;
+        var items = (L && L.items) || [], k2 = -1;
+        items.forEach(function (c, i) { if (k2 < 0 && c.id === j.id) k2 = i; });
+        if (k2 < 0) throw 0;
+        lastCh = { list: o.list, index: o.index };
+        o.list = items; toChannel(k2, true);
+        if ($('.sp-drawer', root).hidden === false) { $('.sp-drawer', root).hidden = true; drawer(); }
+      });
+    }).catch(function () {
+      if (my !== o || !open) return;
+      if (want >= 1 && want <= o.list.length) toChannel(want - 1); else osd(t('ch_none', { n: want }));
+    });
+  }
+  /* back to the channel before (like a receiver's «last» key) */
+  var lastCh = null;
+  function recall() {
+    if (!lastCh) { osd(t('ch_nolast')); return; }
+    var b = lastCh;
+    lastCh = { list: o.list, index: o.index };
+    o.list = b.list; toChannel(b.index, true);
+  }
+  function pad() {
+    var p = $('.sp-pad', root);
+    if (!p.hidden) { p.hidden = true; return; }
+    $('.sp-menu', root).hidden = true; $('.sp-drawer', root).hidden = true;
+    var k = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'del', '0', 'ok'];
+    p.innerHTML = '<div class="sp-pad-n" aria-live="polite"></div><div class="sp-pad-g">' + k.map(function (x) {
+      return '<button class="sp-pk' + (x === 'ok' ? ' ok' : '') + '" data-k="' + x + '" aria-label="' + (x === 'del' ? esc(t('ch_del')) : x === 'ok' ? esc(t('ch_go')) : x) + '">' +
+        (x === 'del' ? icon('back') : x === 'ok' ? icon('check') : x) + '</button>';
+    }).join('') + '</div><div class="sp-pad-r">' +
+      '<button class="sp-pk w" data-k="up">' + icon('up') + '<span>' + esc(t('ch_prev')) + '</span></button>' +
+      '<button class="sp-pk w" data-k="down">' + icon('down') + '<span>' + esc(t('ch_next')) + '</span></button>' +
+      '<button class="sp-pk w" data-k="recall">' + icon('recall') + '<span>' + esc(t('ch_last')) + '</span></button></div>';
+    $$('.sp-pk', p).forEach(function (b) {
+      b.onclick = function (e) {
+        e.stopPropagation(); wake();
+        var x = b.getAttribute('data-k');
+        if (/^\d$/.test(x)) digit(x);
+        else if (x === 'del') { digitBuf = digitBuf.slice(0, -1); clearTimeout(digitT); if (digitBuf) digitT = setTimeout(numberGo, 1300); paintPad(); }
+        else if (x === 'ok') numberGo();
+        else if (x === 'up') zap(-1);
+        else if (x === 'down') zap(1);
+        else if (x === 'recall') recall();
+      };
+    });
+    p.hidden = false; paintPad();
+  }
+  function paintPad() {
+    var n = root && $('.sp-pad-n', root); if (!n) return;
+    var c = o && o.list && o.list[o.index];
+    n.textContent = digitBuf || (c ? (c.no || o.index + 1) + '  ' + c.n : '');
+    n.classList.toggle('typing', !!digitBuf);
+  }
+  function toChannel(n, keepLast) {
     var c = o.list[n]; if (!c) return;
+    if (!keepLast && n !== o.index) lastCh = { list: o.list, index: o.index };
     o.index = n; o.id = c.id; o.title = c.n; o.poster = c.i; o.altTried = false;
     retries = 0;
     chrome(); start();
     osd((c.no || n + 1) + '  ' + c.n);
     if (o.onLive) o.onLive(c);
-    markDrawer();
+    markDrawer(); paintPad();
   }
   function drawer() {
     var d = $('.sp-drawer', root);
@@ -623,6 +746,7 @@
     if (!(o.episodes && o.epIndex < o.episodes.length - 1)) return;
     save(true);
     o.epIndex++;
+    ext = null;
     var e = o.episodes[o.epIndex];
     o.id = e.id; o.x = e.x; o.forceRemux = false; o.altTried = false; o.startAt = 0;
     if (o.chan) { o.title = e.n; o.poster = e.i; o.sub = o.chan + ' · ' + (o.epIndex + 1) + '/' + o.episodes.length; }
@@ -646,6 +770,10 @@
     else if (a === 'pip') { if (document.pictureInPictureElement) document.exitPictureInPicture(); else if (v.requestPictureInPicture) v.requestPictureInPicture().catch(function () {}); }
     else if (a === 'menu' || a === 'cc') menu(a);
     else if (a === 'chlist') drawer();
+    else if (a === 'pad') pad();
+    else if (a === 'recall') recall();
+    else if (a === 'chup') zap(-1);
+    else if (a === 'chdown') zap(1);
     else if (a === 'mv') multiView();
     else if (a === 'next') nextEp();
     else if (a === 'cancelnext') { clearInterval(nextT); $('.sp-next', root).hidden = true; }
@@ -660,6 +788,7 @@
       e.preventDefault(); e.stopPropagation();
       if (!m.hidden) { m.hidden = true; return; }
       if (!d.hidden) { d.hidden = true; return; }
+      var pd = $('.sp-pad', root); if (!pd.hidden) { pd.hidden = true; return; }
       if (mv) { mvClose(); return; }
       close(); return;
     }
@@ -686,22 +815,17 @@
       else if (!live && (k === 'ArrowUp' || k === 'ArrowDown')) { e.preventDefault(); var row = $$('.sp-row .sp-ib', root).filter(function (b) { return !b.hidden; }); wake(); if (k === 'ArrowDown' && row[0]) row[0].focus(); else if (document.activeElement) document.activeElement.blur(); }
     }
     else if (/^[0-9]$/.test(k) && live) {
-      digitBuf += k; osd(digitBuf); clearTimeout(digitT);
-      digitT = setTimeout(function () {
-        var want = Number(digitBuf); digitBuf = '';
-        var idx = -1; o.list.forEach(function (c, i) { if (idx < 0 && Number(c.no) === want) idx = i; });
-        if (idx < 0 && want >= 1 && want <= o.list.length) idx = want - 1;
-        if (idx >= 0) toChannel(idx);
-      }, 1100);
+      e.preventDefault(); digit(k);
     }
     else if (k === 'c' && live) drawer();
+    else if ((k === 'r' || k === 'l') && live) recall();
     else if (k === 'n') act('next');
   }
 
   function openP(opts) {
     if (!root) build();
     if (open) close(true);
-    o = opts; open = true; retries = 0; lastSave = 0;
+    o = opts; open = true; retries = 0; lastSave = 0; ext = null; lastCh = null;
     if (o.type === 'live' && o.list && o.index == null) o.index = 0;
     root.setAttribute('data-fit', localStorage.getItem('shoof:fit') || 'contain');
     root.classList.add('on'); root.classList.remove('paused');

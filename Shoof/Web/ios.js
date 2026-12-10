@@ -63,6 +63,7 @@
         wk.shoof.postMessage({ cmd: 'play', opts: o });
       });
     },
+    remind: function (s) { wk.shoof.postMessage({ cmd: 'remind', m: String(s) }); },
     full: true,   // this engine has Easy Merge + the account check
     isTv: function () { return false; },
     version: function () { return window.__shoofVersion || ''; }
@@ -80,6 +81,20 @@
     pick.then(function (cc) {
       if (!cc) { reply(null); return; }
       return getJ('/api/play?type=live&id=' + encodeURIComponent(cc.id)).then(function (j) { reply(j && j.alts && j.alts.length ? { urls: j.alts, acct: acctOf(cc.id), n: cc.n } : null); });
+    }).catch(function () { reply(null); });
+  };
+  /* number pad: a channel number that is not in the list the player has; the whole live list is searched */
+  var chnoPend = {};
+  window.__shoofChnoUse = function (req) { var c = chnoPend[req]; chnoPend = {}; if (c && cur && cur.list) cur.list.push(c); };
+  window.__shoofChno = function (req, n) {
+    var reply = function (r) { wk.shoof.postMessage({ cmd: 'chno', req: req, r: r }); };
+    getJ('/api/chno?n=' + encodeURIComponent(n)).then(function (c) {
+      if (!c) { reply(null); return; }
+      return getJ('/api/play?type=live&id=' + encodeURIComponent(c.id)).then(function (j) {
+        if (!j || !j.alts || !j.alts.length) { reply(null); return; }
+        chnoPend[req] = { id: c.id, n: c.n, i: c.i, no: Number(n) };
+        reply({ urls: j.alts, id: String(c.id), n: c.n || "", no: Number(n) });
+      });
     }).catch(function () { reply(null); });
   };
   window.__shoofPref = function (k, v) { try { localStorage.setItem('shoof:' + k, v); } catch (e) {} };

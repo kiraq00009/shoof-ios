@@ -633,6 +633,13 @@
         case '/api/vod': return vod(q.id || '');
         case '/api/series': return series(q.id || '');
         case '/api/epg': return epg(q.id || '');
+        case '/api/chno': {   // a channel by its number, from any category (the player's number pad)
+          var n = int(q.n); if (kind === 'm3u' || !(n > 0)) throw new ApiError(404, 'not_found');
+          var LL = await getList('live'), ch = null;
+          for (var ci = 0; ci < LL.length; ci++) if (int(LL[ci].no) === n) { ch = LL[ci]; break; }
+          if (!ch) throw new ApiError(404, 'not_found');
+          return { id: ch.id, cat: ch.c, n: ch.n, i: ch.i };
+        }
         case '/api/play': return play(t, q.id || '', q.x || '');
         default: throw new ApiError(404, 'not_found');
       }
@@ -676,7 +683,9 @@
       var names = (Array.isArray(b.names) ? b.names : []).slice(0, 6).map(function (x) { return str(x).slice(0, 30); });
       var maxes = mem.map(function (m) { return Math.max(1, int(m.e.info().max) || 1); });
       var sid = newSid({ t: 'm', members: ids, names: names, memo: {} });
-      return { sid: sid, kind: 'merge', account: { status: 'Active', merged: ids.length, max: maxes.reduce(function (a, x) { return a + x; }, 0), maxes: maxes, perAccount: true } };
+      var exp = null, expOf = '';
+      mem.forEach(function (m, k) { var x = m.e.info().exp; if (x && (exp === null || x < exp)) { exp = x; expOf = names[k] || ''; } });
+      return { sid: sid, kind: 'merge', account: { status: 'Active', merged: ids.length, max: maxes.reduce(function (a, x) { return a + x; }, 0), maxes: maxes, perAccount: true, exp: exp, expOf: expOf } };
     }
 
     /* Easy Merge: ids become "<account index>~<id>"; lists joined, exact duplicates (same title + year) once */

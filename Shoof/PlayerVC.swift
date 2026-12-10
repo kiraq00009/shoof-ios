@@ -1,5 +1,6 @@
 import UIKit
 import MobileVLCKit
+import UniformTypeIdentifiers
 
 /*
  * Shoof's player on iPhone (VLC: plays HLS, TS, MKV, MP4, AVI …).
@@ -21,7 +22,10 @@ final class PlayerVC: UIViewController {
     private let spinner = UIActivityIndicatorView(style: .large)
     private var playB = UIButton(type: .system), prevB = UIButton(type: .system), nextB = UIButton(type: .system)
     private var backB = UIButton(type: .system), fwdB = UIButton(type: .system), tracksB = UIButton(type: .system), retryB = UIButton(type: .system)
-    private var setB = UIButton(type: .system), listB = UIButton(type: .system), mvB = UIButton(type: .system)
+    private var setB = UIButton(type: .system), listB = UIButton(type: .system), mvB = UIButton(type: .system), padB = UIButton(type: .system)
+    private var nos: [Int] = []               // live: channel numbers (the number pad)
+    private var lastK = -1, chnoReq = 0, chnoN = 0
+    private var subURL: URL?, subName = "", subShift: Double = 0   // a subtitle file from this phone
     private let osdL = UILabel()
     private var osdT: Timer?
     private var sleepT: Timer?, sleepAt: Date?
@@ -61,7 +65,7 @@ final class PlayerVC: UIViewController {
         live = (opts["type"] as? String) == "live"
         super.init(nibName: nil, bundle: nil)
         urls = (opts["urls"] as? [[String]]) ?? []
-        if live, let L = opts["list"] as? [[String: Any]] { names = L.map { $0["n"] as? String ?? "" }; ids = L.map { "\($0["id"] ?? "")" }; k = opts["index"] as? Int ?? 0 }
+        if live, let L = opts["list"] as? [[String: Any]] { names = L.map { $0["n"] as? String ?? "" }; ids = L.map { "\($0["id"] ?? "")" }; nos = L.map { ($0["no"] as? NSNumber)?.intValue ?? Int("\($0["no"] ?? "")") ?? 0 }; k = opts["index"] as? Int ?? 0 }
         else if let E = opts["episodes"] as? [[String: Any]] {
             names = E.map { e in
                 let se = e["se"].map { "\($0)" } ?? "", ep = e["e"].map { "\($0)" } ?? ""
@@ -125,10 +129,12 @@ final class PlayerVC: UIViewController {
         icon(setB, "slider.horizontal.3", 20, #selector(settingsTap))
         icon(listB, "list.bullet", 20, #selector(listTap))
         icon(mvB, "square.grid.2x2", 20, #selector(mvTap))
+        icon(padB, "number", 20, #selector(padTap))
+        padB.isHidden = !live || ids.isEmpty
         listB.isHidden = !(live && urls.count > 1)
         mvB.isHidden = !(live && urls.count > 1 && lineMax >= 2)
-        let tools = UIStackView(arrangedSubviews: [mvB, listB, setB, tracksB]); tools.spacing = 6; tools.translatesAutoresizingMaskIntoConstraints = false
-        [mvB, listB, setB].forEach { $0.widthAnchor.constraint(equalToConstant: 44).isActive = true; $0.heightAnchor.constraint(equalToConstant: 44).isActive = true }
+        let tools = UIStackView(arrangedSubviews: [padB, mvB, listB, setB, tracksB]); tools.spacing = 6; tools.translatesAutoresizingMaskIntoConstraints = false
+        [padB, mvB, listB, setB].forEach { $0.widthAnchor.constraint(equalToConstant: 44).isActive = true; $0.heightAnchor.constraint(equalToConstant: 44).isActive = true }
         [close, tools, titles].forEach { overlay.addSubview($0) }
         osdL.textColor = .white; osdL.font = .systemFont(ofSize: 15, weight: .bold); osdL.textAlignment = .center
         osdL.backgroundColor = UIColor.black.withAlphaComponent(0.6); osdL.layer.cornerRadius = 10; osdL.clipsToBounds = true
@@ -209,6 +215,7 @@ final class PlayerVC: UIViewController {
         m.addOption(":http-reconnect")
         if seconds > 5 { m.addOption(":start-time=\(Int(seconds))") }
         m.addOption(":freetype-rel-fontsize=" + cueSize())
+        if let su = subURL { m.addOption(":sub-file=" + su.path); if subShift != 0 { m.addOption(":sub-delay=\(Int((subShift * 10).rounded()))") } }
         player.media = m
         player.play()
         applySound(); applyFit(); if !live { player.rate = rate }
@@ -286,6 +293,8 @@ final class PlayerVC: UIViewController {
     private func go(_ n: Int) {
         guard urls.indices.contains(n) else { return }
         report(force: true)
+        if n != k { lastK = k }
+        if !live { subURL = nil; subName = ""; subShift = 0 }   // a file belongs to one title
         k = n; alt = 0
         start(at: 0)
         if live { host?.js("window.__shoofLive&&window.__shoofLive(\(k))") }
@@ -349,7 +358,17 @@ final class PlayerVC: UIViewController {
             let name = idx < 0 ? tr("بلا ترجمة", "No subtitles") : "\(n)"
             a.addAction(UIAlertAction(title: (on ? "✓ " : "") + "💬 " + name, style: .default) { [weak self] _ in self?.player.currentVideoSubTitleIndex = idx })
         }
-        if an.isEmpty && sn.isEmpty { a.message = tr("ماكو مسارات ثانية بهذا البثّ", "No other tracks in this stream") }
+        if !live {
+            a.addAction(UIAlertAction(title: "📄 " + tr("ملفّ ترجمة من جهازك…", "Subtitle file from this phone…"), style: .default) { [weak self] _ in self?.pickSub() })
+            if subURL != nil {
+                let sh = String(format: "%+.1f", subShift)
+                a.addAction(UIAlertAction(title: "⏪ " + tr("قدّمها نصّ ثانية", "Earlier ½s") + "  (" + sh + ")", style: .default) { [weak self] _ in self?.shiftSub(-0.5) })
+                a.addAction(UIAlertAction(title: "⏩ " + tr("أخّرها نصّ ثانية", "Later ½s") + "  (" + sh + ")", style: .default) { [weak self] _ in self?.shiftSub(0.5) })
+                if subShift != 0 { a.addAction(UIAlertAction(title: "↺ " + tr("رجّع التوقيت", "Reset timing"), style: .default) { [weak self] _ in self?.shiftSub(0) }) }
+                a.addAction(UIAlertAction(title: "✕ " + tr("شيل الملفّ", "Remove the file") + " · " + subName, style: .destructive) { [weak self] _ in self?.dropSub() })
+            }
+        }
+        if an.isEmpty && sn.isEmpty && live { a.message = tr("ماكو مسارات ثانية بهذا البثّ", "No other tracks in this stream") }
         a.addAction(UIAlertAction(title: tr("إلغاء", "Cancel"), style: .cancel))
         if let pop = a.popoverPresentationController { pop.sourceView = tracksB; pop.sourceRect = tracksB.bounds }
         present(a, animated: true)
@@ -359,6 +378,11 @@ final class PlayerVC: UIViewController {
     private func osd(_ s: String) {
         osdL.text = "   " + s + "   "; osdL.isHidden = false
         osdT?.invalidate(); osdT = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in self?.osdL.isHidden = true }
+    }
+    /* a programme reminder from the page, shown over the video for a while */
+    func remind(_ s: String) {
+        osd("🔔 " + s)
+        osdT?.invalidate(); osdT = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in self?.osdL.isHidden = true }
     }
     private func pref(_ k: String, _ v: String) { host?.js("window.__shoofPref&&window.__shoofPref(" + WebVC.jsString(k) + "," + WebVC.jsString(v) + ")") }
     private func sheet(_ title: String, _ items: [(String, Bool, () -> Void)]) {
@@ -437,6 +461,90 @@ final class PlayerVC: UIViewController {
         sleepAt = Date().addingTimeInterval(Double(n) * 60)
         sleepT = Timer.scheduledTimer(withTimeInterval: Double(n) * 60, repeats: false) { [weak self] _ in self?.closeTap() }
         osd(tr("يطفي بعد \(n) دقيقة", "Stops in \(n) min"))
+    }
+
+    /* ── number pad: type a channel number, or go back to the previous channel ── */
+    @objc private func padTap() {
+        let a = UIAlertController(title: tr("رقم القناة", "Channel number"), message: nil, preferredStyle: .alert)
+        a.addTextField { t in t.keyboardType = .numberPad; t.textAlignment = .center; t.font = .monospacedDigitSystemFont(ofSize: 22, weight: .bold) }
+        a.addAction(UIAlertAction(title: tr("روح", "Go"), style: .default) { [weak self, weak a] _ in
+            if let n = Int(a?.textFields?.first?.text ?? ""), n > 0 { self?.numberGo(n) }
+        })
+        if lastK >= 0 && urls.indices.contains(lastK) && mv == nil {
+            a.addAction(UIAlertAction(title: tr("السابقة", "Last") + " · " + names[lastK], style: .default) { [weak self] _ in
+                guard let s = self else { return }
+                let to = s.lastK; s.go(to); s.osd(s.names[to])
+            })
+        }
+        a.addAction(UIAlertAction(title: tr("إلغاء", "Cancel"), style: .cancel))
+        present(a, animated: true)
+        showOverlay()
+    }
+    private func numberGo(_ n: Int) {
+        if let i = nos.firstIndex(of: n) {
+            if mv != nil { mvAssign(mvFocus, i) } else { go(i) }
+            osd("\(n)  " + names[i]); return
+        }
+        if mv != nil { byPlace(n); return }
+        osd(tr("دا أدوّر على القناة \(n)…", "Looking for channel \(n)…"))
+        chnoReq += 1; chnoN = n
+        host?.js("window.__shoofChno&&window.__shoofChno(\(chnoReq),\(n))")
+        let req = chnoReq
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in if let s = self, s.chnoReq == req { s.chnoReq += 1; s.byPlace(n) } }
+    }
+    /* no channel carries that number (M3U, merged libraries): the n-th channel of this list, like the website */
+    private func byPlace(_ n: Int) {
+        let i = n - 1
+        guard urls.indices.contains(i), ids.indices.contains(i) else { osd(tr("ماكو قناة برقم \(n)", "No channel number \(n)")); return }
+        if mv != nil { mvAssign(mvFocus, i) } else { go(i) }
+        osd("\(n)  " + names[i])
+    }
+    /* the page's answer: a channel from another category, added to this list */
+    func chnoReply(_ req: Int, _ r: [String: Any]?) {
+        guard req == chnoReq else { return }
+        chnoReq += 1
+        guard let r = r, let us = r["urls"] as? [String], !us.isEmpty else { byPlace(chnoN); return }
+        host?.js("window.__shoofChnoUse&&window.__shoofChnoUse(\(req))")   // the page's copy of the list grows only now (multi-view counts on it)
+        let n = r["n"] as? String ?? ""
+        names.append(n); urls.append(us); ids.append("\(r["id"] ?? "")"); nos.append((r["no"] as? NSNumber)?.intValue ?? 0)
+        listB.isHidden = false; prevB.isHidden = false; nextB.isHidden = false
+        go(urls.count - 1); osd(n)
+        NSLog("shoof: chno found %@", n)
+    }
+
+    /* ── subtitle file from this phone: SRT / VTT / ASS, Arabic files in the old Windows encoding too ── */
+    private func pickSub() {
+        let types = ["srt", "vtt", "ass", "ssa", "sub"].compactMap { UTType(filenameExtension: $0) } + [UTType.plainText]
+        let p = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        p.delegate = self
+        present(p, animated: true)
+    }
+    fileprivate func loadSub(_ url: URL) {
+        guard let d = try? Data(contentsOf: url), d.count > 0, d.count < 5_000_000 else { osd(tr("ما گدرت أقرا ملفّ الترجمة", "Could not read this subtitle file")); return }
+        let arabic = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.windowsArabic.rawValue)))
+        guard let txt = String(data: d, encoding: .utf8) ?? String(data: d, encoding: arabic) ?? String(data: d, encoding: .isoLatin1),
+              txt.contains("-->") || txt.contains("Dialogue:") else { osd(tr("ما گدرت أقرا ملفّ الترجمة", "Could not read this subtitle file")); return }
+        var ext = url.pathExtension.lowercased(); if !["srt", "vtt", "ass", "ssa"].contains(ext) { ext = txt.contains("Dialogue:") ? "ass" : "srt" }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("subs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let out = dir.appendingPathComponent("s\(Int(Date().timeIntervalSince1970)).\(ext)")
+        guard (try? txt.data(using: .utf8)?.write(to: out)) != nil else { osd(tr("ما گدرت أقرا ملفّ الترجمة", "Could not read this subtitle file")); return }
+        subURL = out; subName = url.deletingPathExtension().lastPathComponent; subShift = 0
+        player.currentVideoSubTitleDelay = 0
+        let r = player.addPlaybackSlave(out, type: .subtitle, enforce: true)
+        NSLog("shoof: sub file added r=%d", Int32(r))
+        osd(tr("الترجمة: ", "Subtitles: ") + subName)
+    }
+    private func shiftSub(_ d: Double) {
+        subShift = d == 0 ? 0 : (subShift + d)
+        player.currentVideoSubTitleDelay = Int(subShift * 1_000_000)
+        osd(tr("توقيت الترجمة ", "Subtitle timing ") + String(format: "%+.1f", subShift) + tr(" ثا", " s"))
+    }
+    private func dropSub() {
+        subURL = nil; subName = ""; subShift = 0
+        player.currentVideoSubTitleDelay = 0
+        player.currentVideoSubTitleIndex = -1
+        osd(tr("انشال ملفّ الترجمة", "Subtitle file removed"))
     }
 
     /* ── channel list ── */
@@ -567,9 +675,25 @@ final class PlayerVC: UIViewController {
 
     /* cloud-simulator self-test only (opts from ios-test.js) */
     private func testHooks() {
+        if o["testSub"] as? Bool == true, subURL == nil {
+            // an Arabic SRT in the old Windows encoding, as people have them
+            let b: [UInt8] = Array("1\r\n00:00:20,000 --> 00:01:30,000\r\n".utf8) + [0xE3, 0xD1, 0xCD, 0xC8, 0xC7] + Array(" 123\r\n".utf8)
+            let u = FileManager.default.temporaryDirectory.appendingPathComponent("test-ar.srt")
+            try? Data(b).write(to: u)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let s = self else { return }
+                s.loadSub(u)
+                let back = s.subURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                NSLog("shoof: sub test name=%@ arabic=%d", s.subName, back.contains("مرحبا") ? 1 : 0)
+                s.shiftSub(0.5)
+                NSLog("shoof: sub test delay=%ld", s.player.currentVideoSubTitleDelay)
+            }
+        }
         if o["testMV"] as? Bool == true, mv == nil {
             testDone = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.mvOpen() }
+            let c = o["testChno"] as? Int ?? 0
+            if c > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.numberGo(c) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (c > 0 ? 14 : 3)) { [weak self] in self?.mvOpen() }
         } else if let nxt = o["testNext"] as? [String: Any] {
             testDone = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 14) { [weak self] in
@@ -649,5 +773,12 @@ final class ChannelListVC: UITableViewController {
 extension UIViewController {
     func setNeedsUpdateOfSupportedInterfaceOrientationsIfAvailable() {
         if #available(iOS 16.0, *) { setNeedsUpdateOfSupportedInterfaceOrientations() }
+    }
+}
+
+extension PlayerVC: UIDocumentPickerDelegate {
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let u = urls.first else { return }
+        loadSub(u)
     }
 }

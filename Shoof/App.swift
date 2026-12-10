@@ -115,6 +115,8 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
         if cmd == "log" { NSLog("shoof: %@", (body["m"] as? String) ?? ""); return }
         if cmd == "play", let opts = body["opts"] as? [String: Any] { openPlayer(opts) }
         if cmd == "mv", let p = presentedViewController as? PlayerVC { p.mvReply((body["req"] as? Int) ?? 0, body["r"] as? [String: Any]) }
+        if cmd == "remind", let p = presentedViewController as? PlayerVC { p.remind((body["m"] as? String) ?? "") }
+        if cmd == "chno", let p = presentedViewController as? PlayerVC { p.chnoReply((body["req"] as? Int) ?? 0, body["r"] as? [String: Any]) }
     }
     func openPlayer(_ opts: [String: Any]) {
         if presentedViewController != nil { return }

@@ -413,6 +413,7 @@
   }
   function showError(e) {
     var code = (e && e.code) || 'generic';
+    if (!(e && e.code)) try { console.error('shoof view error:', e && e.stack ? e.stack : e); } catch (x) {}   // a bug, not a provider answer
     view.innerHTML = '<div class="page"><div class="empty"><p>' + esc(t('err_' + code) !== 'err_' + code ? t('err_' + code, { s: (e.extra && e.extra.status) || '' }) : t('err_generic')) + '</p><div class="btns" style="justify-content:center"><button class="btn btn-g fx" data-retry>' + esc(t('retry')) + '</button><a class="btn btn-g fx" href="#/settings">' + esc(t('settings')) + '</a></div></div></div>';
     $('[data-retry]', view).onclick = function () { S.sid = null; render(); };
   }
@@ -518,7 +519,25 @@
   };
 
   /* ═════════ HOME — the cover stage ═════════ */
+  /* account ending soon (7 days or less): one quiet bar on the home page, hidden for the day once closed */
+  function expNote() {
+    if (isKids()) return;
+    ensureSession().then(function () {
+      var a = S.account, pl = curPl();
+      if (route.name !== 'home' || !a || !a.exp || !pl || $('#expbar')) return;
+      var days = Math.ceil((a.exp - Date.now()) / 864e5);
+      if (days > 7) return;
+      var k = pl.id + ':' + new Date().toDateString();
+      if (LS.get('exphide', '') === k) return;
+      var msg = days < 0 ? t('exp_gone', { d: fmtDate(a.exp) }) : days === 0 ? t('exp_today') : t(days === 1 ? 'exp_one' : 'exp_soon', { n: days, d: fmtDate(a.exp) });
+      if (a.expOf) msg = a.expOf + ' · ' + msg;   // merged library: the account that ends first
+      view.insertAdjacentHTML('afterbegin', '<div class="expbar' + (days <= 2 ? ' hot' : '') + '" id="expbar" role="status"><span class="ic">' + icon('clock') + '</span><span class="tx">' + esc(msg) +
+        '</span><button class="ib fx" aria-label="' + esc(t('close')) + '">' + icon('close') + '</button></div>');
+      $('#expbar button').onclick = function () { LS.set('exphide', k); var b = $('#expbar'); if (b) b.parentNode.removeChild(b); };
+    }).catch(function () {});
+  }
   VIEWS.home = function () {
+    expNote();
     view.innerHTML = '<section class="hero" id="hero"><div class="hero-bg" id="hbg"></div>' +
       '<div class="hero-in"><div class="hero-txt" id="meta"><div class="spin" style="margin:30px 0"></div></div><div class="hero-pos" id="hpo"></div></div>' +
       '<div class="hero-strip" id="stage"></div></section><div id="shelves"></div>';
@@ -932,7 +951,8 @@
         $('#chl').innerHTML = list.map(function (c, i) {
           return '<button class="chrow fx" data-i="' + i + '"><span class="no">' + (c.no || i + 1) + '</span><span class="lg">' +
             (c.i ? '<img data-src="' + esc(c.i) + '" alt="">' : '<span class="mono" style="--h:' + hue(c.n) + '">' + esc(initials(c.n)) + '</span>') +
-            '</span><span style="min-width:0"><div class="nm">' + esc(c.n) + '</div><div class="nowt" data-epg="' + esc(c.id) + '"></div></span></button>';
+            '</span><span style="min-width:0"><div class="nm">' + esc(c.n) + '</div><div class="nowt" data-epg="' + esc(c.id) + '"></div></span>' +
+            (S.kind !== 'm3u' ? '<span class="gd" data-gd="' + i + '" role="button" tabindex="-1" aria-label="' + esc(t('guide')) + '">' + icon('clock') + '</span>' : '') + '</button>';
         }).join('');
         hydrate($('#chl'));
         var sel = -1;
@@ -947,8 +967,24 @@
             '<div class="btns" style="margin-top:14px"><button class="btn btn-p fx" data-go>' + icon('play') + esc(t('play')) + '</button></div><div class="epg" id="epg"></div>';
           var pim = $('.pv-art img'); if (pim) { pim.onload = function () { glowFrom(pim); }; }
           $('.pv-play').onclick = $('[data-go]').onclick = function () { playItem({ type: 'live', id: c.id, title: c.n, poster: c.i, list: list, index: i }); };
-          if (S.kind !== 'm3u') loadEpg(c.id, $('#epg'));
+          if (S.kind !== 'm3u') loadEpg(c.id, $('#epg'), c);
         }
+        $$('#chl [data-gd]').forEach(function (g) {
+          g.addEventListener('click', function (e) {
+            e.stopPropagation(); e.preventDefault();
+            var c = list[Number(g.getAttribute('data-gd'))];
+            var sh = document.createElement('div'); sh.className = 'gsheet'; sh.setAttribute('role', 'dialog');
+            sh.innerHTML = '<div class="gsheet-in"><div class="gsheet-h"><b></b><button class="ib fx" aria-label="' + esc(t('close')) + '">' + icon('close') + '</button></div><div class="epg"></div>' +
+              '<button class="btn btn-p fx" style="width:100%;margin-top:14px">' + icon('play') + esc(t('play')) + '</button></div>';
+            $('b', sh).textContent = c.n;
+            document.body.appendChild(sh);
+            function shut() { if (sh.parentNode) sh.parentNode.removeChild(sh); }
+            sh.onclick = function (ev) { if (ev.target === sh) shut(); };
+            $('.gsheet-h .ib', sh).onclick = shut;
+            $('.gsheet-in > .btn', sh).onclick = function () { shut(); var k = list.indexOf(c); playItem({ type: 'live', id: c.id, title: c.n, poster: c.i, list: list, index: k }); };
+            loadEpg(c.id, $('.epg', sh), c);
+          });
+        });
         $$('#chl .chrow').forEach(function (b, i) {
           b.addEventListener('click', function () { if (mobile() || sel === i) playItem({ type: 'live', id: list[i].id, title: list[i].n, poster: list[i].i, list: list, index: i }); else preview(i); });
           b.addEventListener('focus', function () { if (!mobile()) preview(i); });
@@ -971,18 +1007,73 @@
       });
     });
   };
-  function loadEpg(id, box) {
+  function loadEpg(id, box, ch) {
     box.innerHTML = '';
     cachedApi('/api/epg?id=' + encodeURIComponent(id), 300000).then(function (g) {
-      var items = g.items || [], now = Date.now();
+      var items = (g.items || []).filter(function (p) { return p.e > Date.now(); }), now = Date.now();
       if (!items.length) { box.innerHTML = '<p class="ds" style="color:var(--mute)">' + esc(t('no_epg')) + '</p>'; return; }
-      box.innerHTML = items.slice(0, 5).map(function (p) {
-        var on = p.s <= now && p.e > now;
-        return '<div class="it' + (on ? ' now' : '') + '"><div class="tm">' + fmtTime(p.s) + '</div><div><div class="ti" data-now="' + esc(t('now')) + '">' + esc(p.t) + '</div>' +
-          (on ? '<div class="bar"><i style="width:' + Math.round((now - p.s) / (p.e - p.s) * 100) + '%"></i></div>' : '') + (p.d && on ? '<div class="ds">' + esc(p.d) + '</div>' : '') + '</div></div>';
+      items = items.slice(0, 8);
+      box.innerHTML = items.map(function (p, i) {
+        var on = p.s <= now && p.e > now, set = ch && Rem.has(ch.id, p.s);
+        return '<div class="it' + (on ? ' now' : '') + '"><div class="tm">' + fmtTime(p.s) + (p.s - now > 20 * 3600e3 ? '<small>' + esc(fmtDay(p.s)) + '</small>' : '') + '</div><div><div class="ti" data-now="' + esc(t('now')) + '">' + esc(p.t) + '</div>' +
+          (on ? '<div class="bar"><i style="width:' + Math.round((now - p.s) / (p.e - p.s) * 100) + '%"></i></div>' : '') + (p.d && on ? '<div class="ds">' + esc(p.d) + '</div>' : '') + '</div>' +
+          (!on && ch ? '<button class="ib rem fx' + (set ? ' on' : '') + '" data-r="' + i + '" aria-pressed="' + !!set + '" aria-label="' + esc(t(set ? 'rem_off_l' : 'rem_on_l', { p: p.t })) + '" title="' + esc(t(set ? 'rem_off_l' : 'rem_on_l', { p: p.t })) + '">' + icon(set ? 'bell-f' : 'bell') + '</button>' : '') + '</div>';
       }).join('');
+      $$('[data-r]', box).forEach(function (b) {
+        b.onclick = function (e) {
+          e.stopPropagation();
+          var p = items[Number(b.getAttribute('data-r'))], on = Rem.toggle(ch, p);
+          b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); b.innerHTML = icon(on ? 'bell-f' : 'bell');
+          b.title = t(on ? 'rem_off_l' : 'rem_on_l', { p: p.t }); b.setAttribute('aria-label', b.title);
+          toast(on ? t('rem_set', { t: fmtTime(p.s) }) : t('rem_unset'));
+        };
+      });
     });
   }
+  function fmtDay(ms) { try { return new Date(ms).toLocaleDateString(I18N.lang, { weekday: 'short' }); } catch (e) { return ''; } }
+
+  /* ═════════ Reminders: a programme from the guide, while this site or app is open ═════════ */
+  var Rem = (function () {
+    function all() { var L = LS.get('rem', []); return Array.isArray(L) ? L : []; }
+    function put(L) { LS.set('rem', L.filter(function (r) { return r.e > Date.now(); }).slice(-60)); }
+    function plId() { var p = curPl(); return p ? p.id : ''; }
+    var fired = {};
+    function check() {
+      var now = Date.now(), L = all(), due = null;
+      L.forEach(function (r) { if (!due && !r.done && r.pl === plId() && r.s - 60000 <= now && now < r.e) due = r; });
+      if (!due) return;
+      due.done = 1; put(L);
+      if (fired[due.ch.id + due.s]) return; fired[due.ch.id + due.s] = 1;
+      show(due);
+    }
+    function show(r) {
+      var old = $('#remcard'); if (old) old.parentNode.removeChild(old);
+      document.body.insertAdjacentHTML('beforeend', '<div class="remcard" id="remcard" role="alert"><span class="ic">' + icon('bell-f') + '</span><div class="tx"><b></b><small></small></div>' +
+        '<div class="btns"><button class="btn btn-p btn-sm fx" data-w>' + icon('play') + esc(t('rem_watch')) + '</button><button class="ib fx" data-x aria-label="' + esc(t('close')) + '">' + icon('close') + '</button></div></div>');
+      var c = $('#remcard');
+      $('b', c).textContent = r.p; $('small', c).textContent = t('rem_now', { c: r.ch.n });
+      function done() { if (c.parentNode) c.parentNode.removeChild(c); }
+      $('[data-x]', c).onclick = done;
+      $('[data-w]', c).onclick = function () { done(); if (window.ShoofPlayer && window.ShoofPlayer.isOpen()) window.ShoofPlayer.close(true); playItem({ type: 'live', id: r.ch.id, title: r.ch.n, poster: r.ch.i, list: [r.ch], index: 0 }); };
+      setTimeout(done, 5 * 60000);
+      try { if (window.ShoofNative && window.ShoofNative.remind) window.ShoofNative.remind(r.p + ' — ' + t('rem_now', { c: r.ch.n })); } catch (e) {}   // the app's own player sits above this page
+      try { if (document.hidden && window.Notification && Notification.permission === 'granted') new Notification(r.p, { body: t('rem_now', { c: r.ch.n }), tag: 'rem' + r.ch.id + r.s }); } catch (e) {}
+    }
+    setInterval(check, 15000);
+    setTimeout(check, 3000);
+    return {
+      has: function (id, s) { return all().some(function (r) { return r.ch.id === id && r.s === s && r.pl === plId(); }); },
+      toggle: function (ch, p) {
+        var L = all(), k = -1;
+        L.forEach(function (r, i) { if (r.ch.id === ch.id && r.s === p.s && r.pl === plId()) k = i; });
+        if (k >= 0) { L.splice(k, 1); put(L); return false; }
+        L.push({ pl: plId(), ch: { id: ch.id, n: ch.n, i: ch.i, no: ch.no }, p: p.t, s: p.s, e: p.e });
+        put(L);
+        try { if (window.Notification && Notification.permission === 'default' && !window.ShoofNative) Notification.requestPermission(); } catch (e) {}
+        return true;
+      }
+    };
+  })();
 
   /* ═════════ MY LIST ═════════ */
   VIEWS.mylist = function () {
