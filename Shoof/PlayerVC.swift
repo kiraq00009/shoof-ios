@@ -229,15 +229,19 @@ final class PlayerVC: UIViewController {
         if worked && !testDone { testHooks() }
         let st = player.state
         let t = player.time.intValue, d = player.media?.length.intValue ?? 0
+        // VLCKit often keeps reporting .buffering while the picture plays: the clock moving is the real sign
+        let moving = t > 0 && lastTimeMs >= 0 && t != lastTimeMs
+        if moving { spinner.stopAnimating() }
+        if !worked && (moving || (st == .playing && (t > 0 || live))) {
+            worked = true
+            hideMsg()
+            if let u = urls[k].indices.contains(alt) ? urls[k][alt] : nil {
+                host?.js("window.__shoofWorked&&window.__shoofWorked(" + WebVC.jsString(u) + ")")
+            }
+        }
         switch st {
         case .playing:
-            if t != lastTimeMs || live { spinner.stopAnimating() }
-            if !worked && (t > 0 || live) {
-                worked = true
-                if let u = urls[k].indices.contains(alt) ? urls[k][alt] : nil {
-                    host?.js("window.__shoofWorked&&window.__shoofWorked(" + WebVC.jsString(u) + ")")
-                }
-            }
+            if live { spinner.stopAnimating() }
         case .buffering, .opening: if !worked { spinner.startAnimating() }
         case .error:
             if lastState != .error { if !nextAddress() { fail() } }
