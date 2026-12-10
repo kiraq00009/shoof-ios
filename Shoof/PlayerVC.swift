@@ -476,6 +476,7 @@ final class PlayerVC: UIViewController {
             mvBox.addSubview(s.view); slots.append(s)
         }
         mv = slots; mvLayout(); mvSetFocus(0)
+        NSLog("shoof: mv open screens=%d", n)
         mvB.setImage(UIImage(systemName: "rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
         backB.superview?.isHidden = true; tracksB.isHidden = true; setB.isHidden = true
         mvFill(0, n)
@@ -533,6 +534,7 @@ final class PlayerVC: UIViewController {
         s.acct = "\(r["acct"] ?? "")"; s.urls = us; s.u = 0
         s.label.text = (r["n"] as? String) ?? (names.indices.contains(s.ch) ? names[s.ch] : "")
         mvPlay(s)
+        NSLog("shoof: mv screen ch=%d acct=%@", s.ch, s.acct)
     }
     private func mvPlay(_ s: Slot) {
         guard s.urls.indices.contains(s.u), let u = URL(string: s.urls[s.u]) else { s.label.text = tr("تعذّر التشغيل", "Can't play"); return }

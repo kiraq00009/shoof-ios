@@ -92,6 +92,10 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                    kSecAttrService as String: "shoof.vault",
                                    kSecAttrAccount as String: safe]
+        // fallback when the Keychain refuses (an unsigned build): a file under iOS Data Protection,
+        // encrypted by the system while the phone is locked, kept out of backups
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("vault", isDirectory: true)
+        var file = dir.appendingPathComponent(safe + ".bin")
         if t.request.httpMethod == "POST" {
             let body = t.request.httpBody ?? readStream(t.request.httpBodyStream)
             DispatchQueue.global(qos: .userInitiated).async {
@@ -100,7 +104,15 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
                 add[kSecValueData as String] = body
                 add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
                 let st = SecItemAdd(add as CFDictionary, nil)
-                self.respond(t, st == errSecSuccess ? 200 : 500, "application/json", Data(st == errSecSuccess ? "{\"ok\":true}".utf8 : "{\"ok\":false}".utf8))
+                var ok = st == errSecSuccess
+                if ok { try? FileManager.default.removeItem(at: file) }
+                else {
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    ok = (try? body.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
+                    var rv = URLResourceValues(); rv.isExcludedFromBackup = true; try? file.setResourceValues(rv)
+                }
+                NSLog("shoof: vault save keychain=%d ok=%d", Int(st), ok ? 1 : 0)
+                self.respond(t, ok ? 200 : 500, "application/json", Data((ok ? "{\"ok\":true}" : "{\"ok\":false}").utf8))
             }
             return
         }
@@ -110,6 +122,7 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
             q[kSecMatchLimit as String] = kSecMatchLimitOne
             var out: AnyObject?
             if SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data { self.respond(t, 200, "application/json", d) }
+            else if let d = try? Data(contentsOf: file) { self.respond(t, 200, "application/json", d) }
             else { self.respond(t, 404, "application/json", Data("null".utf8)) }
         }
     }
