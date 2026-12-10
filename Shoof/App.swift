@@ -113,13 +113,15 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
         if cmd == "log" { NSLog("shoof: %@", (body["m"] as? String) ?? ""); return }
-        if cmd == "play", let opts = body["opts"] as? [String: Any] {
-            if presentedViewController != nil { return }
-            let p = PlayerVC(opts: opts, host: self)
-            p.modalPresentationStyle = .fullScreen
-            AppDelegate.allowLandscape = true
-            present(p, animated: true)
-        }
+        if cmd == "play", let opts = body["opts"] as? [String: Any] { openPlayer(opts) }
+        if cmd == "mv", let p = presentedViewController as? PlayerVC { p.mvReply((body["req"] as? Int) ?? 0, body["r"] as? [String: Any]) }
+    }
+    func openPlayer(_ opts: [String: Any]) {
+        if presentedViewController != nil { return }
+        let p = PlayerVC(opts: opts, host: self)
+        p.modalPresentationStyle = .fullScreen
+        AppDelegate.allowLandscape = true
+        present(p, animated: true)
     }
 }
 

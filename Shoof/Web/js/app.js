@@ -1209,8 +1209,8 @@
         return '<div class="li"><span class="' + (on ? 'dot-on' : 'dot-off') + '"></span><div class="lt"><b>' + esc(p.name) + '</b><small>' + esc(sub) + '</small></div><div class="act">' +
           (on ? '' : '<button class="btn btn-g btn-sm fx" data-use="' + p.id + '">' + esc(t('switch')) + '</button>') +
           '<button class="ib fx" data-del="' + p.id + '" aria-label="' + esc(t('remove')) + '">' + icon('trash') + '</button></div></div>';
-      }).join('') + '<div class="li"><div class="lt">' + (window.ShoofNative ? '' : '<a class="btn btn-g btn-sm fx" href="#/doctor">' + esc(t('doc_t')) + '</a>') +   /* account check + merge run on the web relay only (not in the apps yet) */
-        (!window.ShoofNative && S.pls.filter(function (p) { return p.kind === 'xtream'; }).length >= 2 ? ' <button class="btn btn-g btn-sm fx" id="mkmerge">' + esc(t('mg_new')) + '</button>' : '') + '</div><a class="btn btn-g btn-sm fx" href="#/add">' + icon('plus') + esc(t('add_another')) + '</a></div></div></section>' +
+      }).join('') + '<div class="li"><div class="lt">' + (window.ShoofNative && !ShoofNative.full ? '' : '<a class="btn btn-g btn-sm fx" href="#/doctor">' + esc(t('doc_t')) + '</a>') +   /* account check + merge: the web relay and the iPhone engine (not the Android one yet) */
+        ((!window.ShoofNative || ShoofNative.full) && S.pls.filter(function (p) { return p.kind === 'xtream'; }).length >= 2 ? ' <button class="btn btn-g btn-sm fx" id="mkmerge">' + esc(t('mg_new')) + '</button>' : '') + '</div><a class="btn btn-g btn-sm fx" href="#/add">' + icon('plus') + esc(t('add_another')) + '</a></div></div></section>' +
       '<section><h3>' + esc(t('language')) + '</h3><div class="card"><div class="li"><span class="lt"><b>' + icon('globe') + '</b></span><select class="fx" id="lang">' + langs + '</select></div></div></section>' +
       '<section><h3>' + esc(t('player_set')) + '</h3><div class="card">' +
         '<div class="li"><div class="lt"><b>' + esc(t('auto_next')) + '</b></div>' + sw('autoNext') + '</div>' +

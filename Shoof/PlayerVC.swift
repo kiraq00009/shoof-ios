@@ -7,6 +7,8 @@ import MobileVLCKit
  *  • live: channel up/down, reconnects when the stream ends
  *  • series: next episode at the end, progress back to the page every few seconds
  *  • audio + subtitle choice, ±15 s, seek bar
+ *  • settings like the website's player: speed, night sound, picture fit, sleep timer, subtitle size
+ *  • live: channel list and multi-view (2–4 channels at once, as many as the account's lines)
  */
 final class PlayerVC: UIViewController {
     private let o: [String: Any]
@@ -19,6 +21,22 @@ final class PlayerVC: UIViewController {
     private let spinner = UIActivityIndicatorView(style: .large)
     private var playB = UIButton(type: .system), prevB = UIButton(type: .system), nextB = UIButton(type: .system)
     private var backB = UIButton(type: .system), fwdB = UIButton(type: .system), tracksB = UIButton(type: .system), retryB = UIButton(type: .system)
+    private var setB = UIButton(type: .system), listB = UIButton(type: .system), mvB = UIButton(type: .system)
+    private let osdL = UILabel()
+    private var osdT: Timer?
+    private var sleepT: Timer?, sleepAt: Date?
+    private var snd = "std", fit = "contain", cue = "m", rate: Float = 1
+    private var cropC: UnsafeMutablePointer<CChar>?, ratioC: UnsafeMutablePointer<CChar>?
+    private var ids: [String] = []             // live: channel ids (multi-view asks the page for other accounts' copies)
+    private var lineMax: Int { ((o["account"] as? [String: Any])?["max"] as? Int) ?? 0 }
+    /* multi-view */
+    private final class Slot { let view = UIView(); let p = VLCMediaPlayer(); let label = UILabel(); var ch = -1; var acct = ""; var urls: [String] = []; var u = 0; var req = 0 }
+    private var mv: [Slot]? = nil
+    private var mvFocus = 0
+    private let mvBox = UIView()
+    private var mvReq = 0
+    private var testDone = false
+    private var viewTap: UITapGestureRecognizer!
 
     private let live: Bool
     private var names: [String] = []           // channel names or episode titles
@@ -43,7 +61,7 @@ final class PlayerVC: UIViewController {
         live = (opts["type"] as? String) == "live"
         super.init(nibName: nil, bundle: nil)
         urls = (opts["urls"] as? [[String]]) ?? []
-        if live, let L = opts["list"] as? [[String: Any]] { names = L.map { $0["n"] as? String ?? "" }; k = opts["index"] as? Int ?? 0 }
+        if live, let L = opts["list"] as? [[String: Any]] { names = L.map { $0["n"] as? String ?? "" }; ids = L.map { "\($0["id"] ?? "")" }; k = opts["index"] as? Int ?? 0 }
         else if let E = opts["episodes"] as? [[String: Any]] {
             names = E.map { e in
                 let se = e["se"].map { "\($0)" } ?? "", ep = e["e"].map { "\($0)" } ?? ""
@@ -53,6 +71,9 @@ final class PlayerVC: UIViewController {
             k = opts["epIndex"] as? Int ?? 0
         } else { names = [opts["title"] as? String ?? ""]; k = 0 }
         if k < 0 || k >= urls.count { k = 0 }
+        if let v = opts["snd"] as? String, v == "night" { snd = v }
+        if let v = opts["fit"] as? String, ["contain", "cover", "fill"].contains(v) { fit = v }
+        if let v = opts["cue"] as? String, ["s", "m", "l"].contains(v) { cue = v }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -68,7 +89,8 @@ final class PlayerVC: UIViewController {
         view.addSubview(video)
         player.drawable = video
         buildOverlay()
-        view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        viewTap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        view.addGestureRecognizer(viewTap)
         UIApplication.shared.isIdleTimerDisabled = true
         start(at: live ? 0 : (o["startAt"] as? Double ?? 0))
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
@@ -100,7 +122,18 @@ final class PlayerVC: UIViewController {
         liveL.isHidden = !live
         let titles = UIStackView(arrangedSubviews: [titleL, subL, liveL]); titles.axis = .vertical; titles.spacing = 2
         titles.translatesAutoresizingMaskIntoConstraints = false
-        [close, tracksB, titles].forEach { overlay.addSubview($0) }
+        icon(setB, "slider.horizontal.3", 20, #selector(settingsTap))
+        icon(listB, "list.bullet", 20, #selector(listTap))
+        icon(mvB, "square.grid.2x2", 20, #selector(mvTap))
+        listB.isHidden = !(live && urls.count > 1)
+        mvB.isHidden = !(live && urls.count > 1 && lineMax >= 2)
+        let tools = UIStackView(arrangedSubviews: [mvB, listB, setB, tracksB]); tools.spacing = 6; tools.translatesAutoresizingMaskIntoConstraints = false
+        [mvB, listB, setB].forEach { $0.widthAnchor.constraint(equalToConstant: 44).isActive = true; $0.heightAnchor.constraint(equalToConstant: 44).isActive = true }
+        [close, tools, titles].forEach { overlay.addSubview($0) }
+        osdL.textColor = .white; osdL.font = .systemFont(ofSize: 15, weight: .bold); osdL.textAlignment = .center
+        osdL.backgroundColor = UIColor.black.withAlphaComponent(0.6); osdL.layer.cornerRadius = 10; osdL.clipsToBounds = true
+        osdL.translatesAutoresizingMaskIntoConstraints = false; osdL.isHidden = true
+        view.addSubview(osdL)
 
         icon(playB, "pause.fill", 34, #selector(playTap))
         icon(backB, "gobackward.15", 26, #selector(backTap))
@@ -138,8 +171,10 @@ final class PlayerVC: UIViewController {
             close.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 16), close.topAnchor.constraint(equalTo: g.topAnchor, constant: 12),
             close.widthAnchor.constraint(equalToConstant: 44), close.heightAnchor.constraint(equalToConstant: 44),
             titles.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 8), titles.centerYAnchor.constraint(equalTo: close.centerYAnchor, constant: 6),
-            titles.trailingAnchor.constraint(lessThanOrEqualTo: tracksB.leadingAnchor, constant: -12),
-            tracksB.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -16), tracksB.centerYAnchor.constraint(equalTo: close.centerYAnchor),
+            titles.trailingAnchor.constraint(lessThanOrEqualTo: tools.leadingAnchor, constant: -12),
+            tools.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -16), tools.centerYAnchor.constraint(equalTo: close.centerYAnchor),
+            osdL.centerXAnchor.constraint(equalTo: view.centerXAnchor), osdL.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 70),
+            osdL.heightAnchor.constraint(equalToConstant: 40), osdL.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
             tracksB.widthAnchor.constraint(equalToConstant: 44), tracksB.heightAnchor.constraint(equalToConstant: 44),
             mid.centerXAnchor.constraint(equalTo: overlay.centerXAnchor), mid.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
             curL.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20), curL.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -14),
@@ -173,8 +208,10 @@ final class PlayerVC: UIViewController {
         m.addOption(":http-user-agent=" + SchemeHandler.UA)
         m.addOption(":http-reconnect")
         if seconds > 5 { m.addOption(":start-time=\(Int(seconds))") }
+        m.addOption(":freetype-rel-fontsize=" + cueSize())
         player.media = m
         player.play()
+        applySound(); applyFit(); if !live { player.rate = rate }
         openedAt = Date(); worked = false; tracksPicked = false; lastTimeMs = -1; stuckSince = nil
         playB.setImage(UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .semibold)), for: .normal)
         updateTitles()
@@ -186,8 +223,10 @@ final class PlayerVC: UIViewController {
     private func currentSeconds() -> Double { live ? 0 : Double(max(0, player.time.intValue)) / 1000 }
 
     private func tick() {
+        if mv != nil { mvTick(); return }
         if !overlay.isHidden, Date() > hideAt, player.isPlaying, !seeking { overlay.isHidden = true }
         if !tracksPicked && worked && player.isPlaying && (live || player.time.intValue > 600) { autoTracks() }
+        if worked && !testDone { testHooks() }
         let st = player.state
         let t = player.time.intValue, d = player.media?.length.intValue ?? 0
         switch st {
@@ -312,9 +351,235 @@ final class PlayerVC: UIViewController {
         present(a, animated: true)
         showOverlay()
     }
+    /* ── settings (the website player's menu) ── */
+    private func osd(_ s: String) {
+        osdL.text = "   " + s + "   "; osdL.isHidden = false
+        osdT?.invalidate(); osdT = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in self?.osdL.isHidden = true }
+    }
+    private func pref(_ k: String, _ v: String) { host?.js("window.__shoofPref&&window.__shoofPref(" + WebVC.jsString(k) + "," + WebVC.jsString(v) + ")") }
+    private func sheet(_ title: String, _ items: [(String, Bool, () -> Void)]) {
+        let a = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
+        for it in items { let f = it.2; a.addAction(UIAlertAction(title: (it.1 ? "✓ " : "") + it.0, style: .default) { _ in f() }) }
+        a.addAction(UIAlertAction(title: tr("إلغاء", "Cancel"), style: .cancel))
+        if let pop = a.popoverPresentationController { pop.sourceView = setB; pop.sourceRect = setB.bounds }
+        present(a, animated: true)
+        showOverlay()
+    }
+    private var sndName: String { snd == "night" ? tr("ليلي", "Night") : tr("عادي", "Normal") }
+    private var fitName: String { fit == "cover" ? tr("ملء الشاشة", "Fill") : fit == "fill" ? tr("مطّ", "Stretch") : tr("كامل الصورة", "Fit") }
+    private var cueName: String { cue == "s" ? tr("صغير", "Small") : cue == "l" ? tr("كبير", "Large") : tr("وسط", "Medium") }
+    @objc private func settingsTap() {
+        var items: [(String, Bool, () -> Void)] = []
+        if !live { items.append((tr("السرعة", "Speed") + ": " + speedName(rate), false, { [weak self] in self?.speedMenu() })) }
+        items.append((tr("الصوت", "Sound") + ": " + sndName, false, { [weak self] in self?.soundMenu() }))
+        items.append((tr("الصورة", "Picture") + ": " + fitName, false, { [weak self] in self?.fitMenu() }))
+        items.append((tr("حجم الترجمة", "Subtitle size") + ": " + cueName, false, { [weak self] in self?.cueMenu() }))
+        let left = sleepAt.map { max(1, Int(ceil($0.timeIntervalSinceNow / 60))) }
+        items.append((tr("مؤقّت النوم", "Sleep timer") + ": " + (left.map { tr("بعد \($0) دقيقة", "in \($0) min") } ?? tr("طافي", "Off")), false, { [weak self] in self?.sleepMenu() }))
+        sheet(tr("الإعدادات", "Settings"), items)
+    }
+    private func speedName(_ r: Float) -> String { r == 1 ? "1×" : String(format: "%g×", r) }
+    private func speedMenu() {
+        sheet(tr("السرعة", "Speed"), ([0.75, 1, 1.25, 1.5, 2] as [Float]).map { (r: Float) -> (String, Bool, () -> Void) in (speedName(r), abs(rate - r) < 0.01, { [weak self] in self?.rate = r; self?.player.rate = r; self?.osd(self?.speedName(r) ?? "") }) })
+    }
+    private func soundMenu() {
+        sheet(tr("الصوت", "Sound"), [
+            (tr("عادي", "Normal"), snd == "std", { [weak self] in self?.setSound("std") }),
+            (tr("ليلي — الحوار أوضح والانفجارات أخفّ", "Night — clearer dialogue, softer booms"), snd == "night", { [weak self] in self?.setSound("night") })])
+    }
+    private func setSound(_ v: String) { snd = v; pref("snd", v); applySound(); osd(tr("الصوت: ", "Sound: ") + sndName) }
+    /* night: VLC's equalizer cuts the low booms and lifts the voice range */
+    private func applySound() {
+        if snd == "night" {
+            player.preAmplification = 5
+            let gains: [CGFloat] = [-12, -9, -4, 0, 4, 6, 4, 1, -1, -3]   // 60 Hz … 16 kHz
+            for (i, g) in gains.enumerated() { player.setAmplification(g, forBand: UInt32(i)) }
+            player.equalizerEnabled = true
+        } else if player.equalizerEnabled { player.equalizerEnabled = false }
+    }
+    private func fitMenu() {
+        sheet(tr("الصورة", "Picture"), [("contain", tr("كامل الصورة", "Fit")), ("cover", tr("ملء الشاشة (يقصّ الأطراف)", "Fill (crops the edges)")), ("fill", tr("مطّ على الشاشة", "Stretch"))].map { (z: (String, String)) -> (String, Bool, () -> Void) in
+            (z.1, fit == z.0, { [weak self] in guard let s = self else { return }; s.fit = z.0; s.pref("fit", z.0); s.applyFit(); s.osd(s.fitName) })
+        })
+    }
+    private func applyFit() {
+        let b = view.bounds, w = Int(max(b.width, b.height)), h = Int(min(b.width, b.height))
+        let screen = w > 0 && h > 0 ? "\(w):\(h)" : "16:9"
+        free(cropC); free(ratioC); cropC = nil; ratioC = nil
+        if fit == "cover" { cropC = strdup(screen) } else if fit == "fill" { ratioC = strdup(screen) }
+        player.videoCropGeometry = cropC
+        player.videoAspectRatio = ratioC
+    }
+    private func cueSize() -> String { cue == "s" ? "20" : cue == "l" ? "12" : "16" }
+    private func cueMenu() {
+        sheet(tr("حجم الترجمة", "Subtitle size"), [("s", tr("صغير", "Small")), ("m", tr("وسط", "Medium")), ("l", tr("كبير", "Large"))].map { (z: (String, String)) -> (String, Bool, () -> Void) in
+            (z.1, cue == z.0, { [weak self] in
+                guard let s = self else { return }
+                s.cue = z.0; s.pref("cue", z.0); s.osd(s.cueName)
+                let sel = NSSelectorFromString("setTextRendererFontSize:")
+                if s.player.responds(to: sel) { s.player.perform(sel, with: NSNumber(value: Int(s.cueSize()) ?? 16)) }
+                else { s.start(at: s.currentSeconds()) }   // older VLC: the size applies when the stream reopens
+            })
+        })
+    }
+    private func sleepMenu() {
+        sheet(tr("مؤقّت النوم", "Sleep timer"), [0, 15, 30, 60, 90].map { (n: Int) -> (String, Bool, () -> Void) in
+            (n == 0 ? tr("طافي", "Off") : tr("\(n) دقيقة", "\(n) min"), false, { [weak self] in self?.setSleep(n) })
+        })
+    }
+    private func setSleep(_ n: Int) {
+        sleepT?.invalidate(); sleepT = nil; sleepAt = nil
+        if n == 0 { osd(tr("مؤقّت النوم طافي", "Sleep timer off")); return }
+        sleepAt = Date().addingTimeInterval(Double(n) * 60)
+        sleepT = Timer.scheduledTimer(withTimeInterval: Double(n) * 60, repeats: false) { [weak self] _ in self?.closeTap() }
+        osd(tr("يطفي بعد \(n) دقيقة", "Stops in \(n) min"))
+    }
+
+    /* ── channel list ── */
+    @objc private func listTap() {
+        let l = ChannelListVC(names: names, current: mv != nil ? (mv?[mvFocus].ch ?? k) : k, title: tr("القنوات", "Channels")) { [weak self] i in
+            guard let s = self else { return }
+            if s.mv != nil { s.mvAssign(s.mvFocus, i) } else { s.go(i); s.osd(s.names[i]) }
+        }
+        let nav = UINavigationController(rootViewController: l)
+        nav.modalPresentationStyle = .formSheet
+        if ar { nav.view.semanticContentAttribute = .forceRightToLeft }
+        present(nav, animated: true)
+    }
+
+    /* ── multi-view: each screen its own VLC; the page finds a free account's copy in a merged library ── */
+    @objc private func mvTap() { if mv != nil { mvClose() } else { mvOpen() } }
+    private func mvOpen() {
+        let n = lineMax >= 4 ? 4 : lineMax >= 3 ? 3 : 2
+        guard live, urls.count > 1, lineMax >= 2 else { osd(tr("حسابك يسمح بشاشة وحدة", "Your account allows one screen")); return }
+        player.stop(); video.isHidden = true; spinner.stopAnimating(); hideMsg()
+        mvBox.frame = view.bounds; mvBox.autoresizingMask = [.flexibleWidth, .flexibleHeight]; mvBox.backgroundColor = .black
+        view.insertSubview(mvBox, aboveSubview: video)
+        var slots: [Slot] = []
+        for i in 0..<n {
+            let s = Slot()
+            s.view.backgroundColor = UIColor(white: 0.06, alpha: 1); s.view.layer.borderColor = UIColor(red: 1, green: 0.62, blue: 0.14, alpha: 1).cgColor
+            s.p.drawable = s.view
+            s.label.textColor = .white; s.label.font = .systemFont(ofSize: 13, weight: .bold); s.label.numberOfLines = 2; s.label.textAlignment = .center
+            s.label.backgroundColor = UIColor.black.withAlphaComponent(0.5); s.label.layer.cornerRadius = 6; s.label.clipsToBounds = true
+            s.label.text = tr("اضغط ‹القنوات› حتى تختار", "Tap ‘Channels’ to pick")
+            s.label.translatesAutoresizingMaskIntoConstraints = false
+            s.view.addSubview(s.label)
+            NSLayoutConstraint.activate([s.label.leadingAnchor.constraint(equalTo: s.view.leadingAnchor, constant: 8), s.label.bottomAnchor.constraint(equalTo: s.view.bottomAnchor, constant: -8),
+                                         s.label.trailingAnchor.constraint(lessThanOrEqualTo: s.view.trailingAnchor, constant: -8)])
+            let tap = UITapGestureRecognizer(target: self, action: #selector(mvTapSlot(_:))); s.view.addGestureRecognizer(tap); s.view.tag = i
+            viewTap.require(toFail: tap)
+            mvBox.addSubview(s.view); slots.append(s)
+        }
+        mv = slots; mvLayout(); mvSetFocus(0)
+        mvB.setImage(UIImage(systemName: "rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
+        backB.superview?.isHidden = true; tracksB.isHidden = true; setB.isHidden = true
+        mvFill(0, n)
+        osd(tr("\(n) شاشات — اضغط على شاشة حتى تسمع صوتها", "\(n) screens — tap one to hear it"))
+    }
+    /* screens filled one after another: in a merged library each must take a different account */
+    private func mvFill(_ i: Int, _ n: Int) {
+        guard mv != nil, i < n else { return }
+        mvAssign(i, (k + i) % urls.count) { [weak self] in self?.mvFill(i + 1, n) }
+    }
+    private func mvLayout() {
+        guard let m = mv else { return }
+        let b = mvBox.bounds, gap: CGFloat = 2
+        if m.count == 2 {
+            let w = (b.width - gap) / 2
+            m[0].view.frame = CGRect(x: 0, y: 0, width: w, height: b.height); m[1].view.frame = CGRect(x: w + gap, y: 0, width: w, height: b.height)
+        } else {
+            let w = (b.width - gap) / 2, h = (b.height - gap) / 2
+            for (i, s) in m.enumerated() { s.view.frame = CGRect(x: CGFloat(i % 2) * (w + gap), y: CGFloat(i / 2) * (h + gap), width: w, height: h) }
+        }
+    }
+    override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); if mv != nil { mvLayout() } }
+    @objc private func mvTapSlot(_ g: UITapGestureRecognizer) {
+        guard let i = g.view?.tag else { return }
+        if i == mvFocus { tapped() } else { mvSetFocus(i); showOverlay() }
+    }
+    private func mvSetFocus(_ i: Int) {
+        guard let m = mv else { return }
+        mvFocus = i
+        for (k2, s) in m.enumerated() { s.view.layer.borderWidth = k2 == i ? 3 : 0; s.p.audio?.isMuted = k2 != i }
+        let s = m[i]
+        titleL.text = s.ch >= 0 && names.indices.contains(s.ch) ? names[s.ch] : tr("شاشة \(i + 1)", "Screen \(i + 1)")
+    }
+    private var mvDone: [Int: () -> Void] = [:]
+    private func mvAssign(_ i: Int, _ ch: Int, _ then: (() -> Void)? = nil) {
+        guard let m = mv, m.indices.contains(i), ids.indices.contains(ch) else { then?(); return }
+        let s = m[i]
+        s.p.stop(); s.ch = ch; s.acct = ""; s.urls = []; s.u = 0
+        s.label.text = names[ch] + " · " + tr("يفتح…", "opening…")
+        mvReq += 1; s.req = mvReq
+        if let t = then { mvDone[mvReq] = t }
+        let used = m.enumerated().filter { $0.offset != i && $0.element.ch >= 0 && !$0.element.acct.isEmpty }.map { $0.element.acct }
+        let usedJ = "[" + used.map { WebVC.jsString($0) }.joined(separator: ",") + "]"
+        host?.js("window.__shoofMv&&window.__shoofMv(\(mvReq),\(ch),\(usedJ))")
+        if i == mvFocus { titleL.text = names[ch] }
+    }
+    /* the page's answer: the addresses for one screen (nil = no free line for that channel) */
+    func mvReply(_ req: Int, _ r: [String: Any]?) {
+        let then = mvDone.removeValue(forKey: req)
+        defer { then?() }
+        guard let m = mv, let s = m.first(where: { $0.req == req }) else { return }
+        guard let r = r, let us = r["urls"] as? [String], !us.isEmpty else {
+            s.ch = -1; s.label.text = tr("ماكو خطّ فاضي لهذي القناة — اختار غيرها", "No free line for this channel — pick another"); return
+        }
+        s.acct = "\(r["acct"] ?? "")"; s.urls = us; s.u = 0
+        s.label.text = (r["n"] as? String) ?? (names.indices.contains(s.ch) ? names[s.ch] : "")
+        mvPlay(s)
+    }
+    private func mvPlay(_ s: Slot) {
+        guard s.urls.indices.contains(s.u), let u = URL(string: s.urls[s.u]) else { s.label.text = tr("تعذّر التشغيل", "Can't play"); return }
+        let media = VLCMedia(url: u)
+        media.addOption(":network-caching=2500"); media.addOption(":http-user-agent=" + SchemeHandler.UA); media.addOption(":http-reconnect")
+        s.p.media = media; s.p.play()
+        s.p.audio?.isMuted = mv?.firstIndex(where: { $0 === s }) != mvFocus
+    }
+    private func mvTick() {
+        guard let m = mv else { return }
+        if !overlay.isHidden, Date() > hideAt { overlay.isHidden = true }
+        for s in m where !s.urls.isEmpty {
+            if s.p.state == .error && s.u < s.urls.count { s.u += 1; mvPlay(s) }   // next address of that channel
+            else if s.p.state == .ended { mvPlay(s) }                              // live stream dropped: reconnect
+        }
+    }
+    private func mvClose() {
+        guard let m = mv else { return }
+        let keep = m[mvFocus].ch
+        m.forEach { $0.p.stop(); $0.p.drawable = nil }
+        mv = nil; mvDone = [:]
+        mvBox.subviews.forEach { $0.removeFromSuperview() }; mvBox.removeFromSuperview()
+        video.isHidden = false
+        mvB.setImage(UIImage(systemName: "square.grid.2x2", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
+        backB.superview?.isHidden = false; tracksB.isHidden = false; setB.isHidden = false
+        k = keep >= 0 ? keep : k; alt = 0
+        start(at: 0)
+        host?.js("window.__shoofLive&&window.__shoofLive(\(k))")
+    }
+
+    /* cloud-simulator self-test only (opts from ios-test.js) */
+    private func testHooks() {
+        if o["testMV"] as? Bool == true, mv == nil {
+            testDone = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.mvOpen() }
+        } else if let nxt = o["testNext"] as? [String: Any] {
+            testDone = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { [weak self] in
+                guard let s = self, let h = s.host else { return }
+                s.closeTap()
+                guard let d = try? JSONSerialization.data(withJSONObject: nxt), let j = String(data: d, encoding: .utf8) else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { h.js("window.ShoofNative.play(" + WebVC.jsString(j) + ")") }
+            }
+        } else { testDone = true }
+    }
+
     @objc private func closeTap() {
         report(force: true)
         timer?.invalidate(); timer = nil
+        sleepT?.invalidate(); osdT?.invalidate()
+        mv?.forEach { $0.p.stop() }; mv = nil
         player.stop()
         UIApplication.shared.isIdleTimerDisabled = false
         AppDelegate.allowLandscape = false
@@ -341,6 +606,37 @@ final class PlayerVC: UIViewController {
             UIDevice.current.setValue(UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
             UIViewController.attemptRotationToDeviceOrientation()
         }
+    }
+}
+
+/// Channel list for live TV (the website player's drawer)
+final class ChannelListVC: UITableViewController {
+    private let names: [String], current: Int, pick: (Int) -> Void
+    init(names: [String], current: Int, title: String, pick: @escaping (Int) -> Void) {
+        self.names = names; self.current = current; self.pick = pick
+        super.init(style: .plain); self.title = title
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "c")
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(done))
+    }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if names.indices.contains(current) { tableView.scrollToRow(at: IndexPath(row: current, section: 0), at: .middle, animated: false) }
+    }
+    @objc private func done() { dismiss(animated: true) }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { names.count }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let c = t.dequeueReusableCell(withIdentifier: "c", for: ip)
+        c.textLabel?.text = "\(ip.row + 1)   " + names[ip.row]
+        c.accessoryType = ip.row == current ? .checkmark : .none
+        return c
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        let i = ip.row
+        dismiss(animated: true) { [pick] in pick(i) }
     }
 }
 

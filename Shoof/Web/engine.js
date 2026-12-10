@@ -37,6 +37,158 @@
     return h53(s, 1) + h53(s, 7);
   }
 
+  /* ───────── list logic (same rules as the web relay, server.js) ───────── */
+  var yearOf = function (n, d) { var a = String(d || '').slice(0, 4); if (/^(19|20)\d\d$/.test(a)) return a; var m = String(n || '').match(/\b(19[3-9]\d|20[0-4]\d)\b/g); return m ? m[m.length - 1] : ''; };
+  var Y = function (x) { return x.y !== undefined && x.y !== '' ? x.y : (x.y = yearOf(x.n)); };
+  var R = function (x) { var r = x.r || 0; return r > 10 ? r / 10 : r; };
+  var titleKey = function (n) { return String(n || '').replace(/^[A-Z0-9+]{1,6}\s*[-|:]\s*/i, '').replace(/[\[(].*$/, '').replace(/\b(19|20)\d\d\b/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase(); };
+  var SORTS = {
+    year: function (a, b) { return (Number(Y(b)) || 0) - (Number(Y(a)) || 0) || (b.a || 0) - (a.a || 0); },
+    rating: function (a, b) { return R(b) - R(a) || (b.a || 0) - (a.a || 0); },
+    name: function (a, b) { return a.n.localeCompare(b.n); },
+    new: function (a, b) { return (b.a || 0) - (a.a || 0); }
+  };
+  var sortedCache = new WeakMap();
+  function sortFilter(L, sort, yr, minr) {
+    if (sort && SORTS[sort] && L.length > 1) {
+      var m = sortedCache.get(L); if (!m) { m = {}; sortedCache.set(L, m); }
+      L = m[sort] || (m[sort] = L.slice().sort(SORTS[sort]));
+    }
+    var now = new Date().getFullYear(), yf = null;
+    yr = str(yr);
+    if (/^\d{4}$/.test(yr)) yf = function (y) { return y === yr; };
+    else if (yr === 'recent') yf = function (y) { return Number(y) >= now - 2; };
+    else if (/^\d{3}0s$/.test(yr)) { var d0 = Number(yr.slice(0, 4)); yf = function (y) { return Number(y) >= d0 && Number(y) < d0 + 10; }; }
+    else if (yr === 'old') yf = function (y) { return y && Number(y) < 2000; };
+    var mr = Number(minr) || 0;
+    if (yf || mr) L = L.filter(function (x) { return (!yf || yf(Y(x))) && (!mr || R(x) >= mr); });
+    return L;
+  }
+  function foldText(v) {
+    return String(v || '').normalize('NFKD').replace(/[̀-ًͯ-ٰٟـ]/g, '')
+      .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
+      .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
+  var FOLD = new WeakMap();
+  function foldedOf(L) {
+    var f = FOLD.get(L);
+    if (!f) { f = L.map(function (x) { return foldText(String(x.n || '').replace(/^\s*\[?[A-Z0-9+]{1,6}(?:-[A-Z0-9+]{1,6})?\]?\s*[-|:]\s*/, '')); }); FOLD.set(L, f); }
+    return f;
+  }
+  function near(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return false;
+    var prev2 = null, prev = []; for (var j0 = 0; j0 <= b.length; j0++) prev.push(j0);
+    for (var i = 1; i <= a.length; i++) {
+      var cur = [i], best = i;
+      for (var j = 1; j <= b.length; j++) {
+        var v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) v = Math.min(v, prev2[j - 2] + 1);
+        cur[j] = v; if (v < best) best = v;
+      }
+      if (best > max) return false;
+      prev2 = prev; prev = cur;
+    }
+    return prev[b.length] <= max;
+  }
+  function copyKey(n, type) {
+    var x = String(n || '').normalize('NFKD').replace(/^\s*\[?[A-Z0-9+]{1,6}(?:-[A-Z0-9+]{1,6})?\]?\s*[-|:]\s*/, '');
+    x = x.replace(/\[[^\]]*\]/g, ' ').replace(/\((?:19|20)\d\d\)/g, ' ').replace(/\((?:US|UK|GB|FR|DE|IT|ES|BE|NL|AU|CA|IN|KR|JP|TR|MX|BR|[A-Z]{2})\)/g, ' ').replace(/\s-\s(?:19|20)\d\d\b/g, ' ');
+    if (type === 'live') x = x.replace(/[ᴴᴰᵁᴴᴰ◉●★☆]/g, ' ').replace(/\b(f?hd|uhd|sd|lq|hq|hevc|h265|4k|8k|raw|backup|vip|plus|\+|50fps|60fps|1080p?|720p?)\b/gi, ' ');
+    return foldText(x);
+  }
+  var COPIES = new WeakMap();
+  function copyIndex(L, type) {
+    var m = COPIES.get(L);
+    if (!m) { m = new Map(); L.forEach(function (x) { var k = copyKey(x.n, type); if (!k) return; var a = m.get(k); if (!a) m.set(k, a = []); a.push(x); }); COPIES.set(L, m); }
+    return m;
+  }
+  var ADULT_T = /^\s*\[?(XXX|ADULT|18\+?|FOR ADULTS)\b|\bxxx\b/i;
+  var ALIAS = [['بي ان', 'bein'], ['بين', 'bein'], ['بي إن', 'bein'], ['سبورتس', 'sports'], ['سبورت', 'sport'], ['ام بي سي', 'mbc'], ['ام بى سى', 'mbc'], ['الجزيره', 'jazeera'], ['جزيره', 'jazeera'],
+    ['العربيه', 'alarabiya'], ['روتانا', 'rotana'], ['نتفلكس', 'netflix'], ['نتفليكس', 'netflix'], ['شاهد', 'shahid'], ['اوربت', 'osn'], ['او اس ان', 'osn'], ['دبي', 'dubai'], ['ابوظبي', 'abu dhabi'],
+    ['ابو ظبي', 'abu dhabi'], ['الكاس', 'alkass'], ['الكأس', 'alkass'], ['اس اس سي', 'ssc'], ['ارتي', 'art'], ['سما', 'sama'], ['الشرقيه', 'alsharqiya'], ['السومريه', 'alsumaria'], ['العراقيه', 'iraqia'],
+    ['كرتون', 'cartoon'], ['سبيستون', 'spacetoon'], ['ناشونال جيوغرافيك', 'national geographic'], ['ديسكفري', 'discovery'], ['اخبار', 'news'], ['افلام', 'movies'], ['دراما', 'drama']];
+  function aliasTerm(term) {
+    if (!/[؀-ۿ]/.test(term)) return '';
+    var x = ' ' + term + ' ', hit = false;
+    ALIAS.forEach(function (p) { var k = ' ' + foldText(p[0]) + ' '; if (x.indexOf(k) >= 0) { x = x.split(k).join(' ' + p[1] + ' '); hit = true; } });
+    return hit ? x.trim().replace(/\s+/g, ' ') : '';
+  }
+  function langRank(n, lang) {
+    var p = (/^\s*([A-Z]{2,4})\s*[-|:]/i.exec(n) || [])[1] || '';
+    if (lang === 'ar' && /^(AR|EAR|ARB)$/i.test(p)) return 0;
+    if (/^(EN|ENG|US|UK)$/i.test(p)) return 1;
+    if (lang && p.toLowerCase() === lang) return 0;
+    return 2;
+  }
+  function searchListOne(L, term, lang) {
+    var F = foldedOf(L), words = term.split(' ').filter(Boolean), hits = [];
+    var score = function (f, i) {
+      var sc = f === term ? 0 : f.indexOf(term) === 0 ? 1 : (' ' + f).indexOf(' ' + term) >= 0 ? 2 : f.indexOf(term) >= 0 ? 3 : 4;
+      return sc * 10 + langRank(L[i].n, lang) * 2 - Math.min(1.9, ((Number(Y(L[i])) || 1990) - 1990) / 20) + (ADULT_T.test(L[i].n) ? 100 : 0);
+    };
+    var extra = function (f) { return Math.min(8, Math.max(0, f.split(' ').length - words.length)); };
+    for (var i = 0; i < F.length && hits.length < 4000; i++) { var f = F[i]; if (words.every(function (w) { return f.indexOf(w) >= 0; })) hits.push([score(f, i), i]); }
+    if (hits.length < 12) {
+      var seen = new Set(hits.map(function (h) { return h[1]; })), tight = term.replace(/ /g, '');
+      for (var k = 0; k < F.length && hits.length < 400; k++) {
+        if (seen.has(k)) continue;
+        var fk = F[k];
+        if (fk.replace(/ /g, '').indexOf(tight) >= 0) { hits.push([40 + extra(fk) * 3 + score(fk, k) % 10, k]); continue; }
+        var ws = fk.split(' ');
+        var ok = words.every(function (w) { return w.length < 4 ? fk.indexOf(w) >= 0 : ws.some(function (x) { return x.indexOf(w) >= 0 || near(w, x.slice(0, w.length + 1), w.length >= 10 ? 2 : 1) || near(w, x, w.length >= 10 ? 2 : 1); }); });
+        if (ok) hits.push([50 + extra(fk) * 3 + score(fk, k) % 10, k]);
+      }
+    }
+    hits.sort(function (x, y) { return x[0] - y[0]; });
+    return hits.slice(0, 60).map(function (h) { return [h[0], L[h[1]]]; });
+  }
+  function searchScored(L, term, lang) {
+    var al = aliasTerm(term);
+    if (!al) return searchListOne(L, term, lang);
+    var seen = new Set();
+    return searchListOne(L, term, lang).concat(searchListOne(L, al, lang)).sort(function (x, y) { return x[0] - y[0]; })
+      .filter(function (h) { if (seen.has(h[1])) return false; seen.add(h[1]); return true; }).slice(0, 60);
+  }
+  function pickHero(L, t, n, lang) {
+    var now = new Date().getFullYear(), seen = new Set(), out = [], copies = new Map(), best = new Map();
+    L.slice(0, 12000).forEach(function (x) {
+      var k = titleKey(x.n); if (!k) return;
+      copies.set(k, (copies.get(k) || 0) + 1);
+      var b = best.get(k); if (x.i && (!b || langRank(x.n, lang) < langRank(b.n, lang))) best.set(k, x);
+    });
+    L.slice(0, 1500).forEach(function (x) {
+      if (!x.i || ADULT.test(x.n)) return;
+      var key = titleKey(x.n);
+      if (!key || seen.has(key)) return; seen.add(key);
+      var c = copies.get(key) || 1;
+      x = best.get(key) || x;
+      var y = Number(Y(x)) || 0, r0 = R(x), r = r0 >= 9.8 ? 6.5 : r0;
+      var fresh = y >= now ? 3 : y === now - 1 ? 2 : y >= now - 3 ? 0.5 : -2;
+      out.push({ t: t, x: x, score: Math.min(r, 9.5) * 0.5 + fresh + (r0 ? 0.5 : -1) + Math.min(c - 1, 6) * 1.2 });
+    });
+    return out.sort(function (a, b) { return b.score - a.score; }).slice(0, n);
+  }
+  function heroMix(a, b) {
+    var mix = [];
+    while ((a.length || b.length) && mix.length < 15) { if (a.length) mix.push(a.shift()); if (a.length) mix.push(a.shift()); if (b.length) mix.push(b.shift()); }
+    return mix;
+  }
+  function parseQuery(path) {
+    var qi = path.indexOf('?'), p = qi < 0 ? path : path.slice(0, qi), q = {};
+    (qi < 0 ? '' : path.slice(qi + 1)).split('&').forEach(function (kv) {
+      if (!kv) return; var e = kv.indexOf('='), k = e < 0 ? kv : kv.slice(0, e), v = e < 0 ? '' : kv.slice(e + 1);
+      try { q[decodeURIComponent(k.replace(/\+/g, ' '))] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (x) {}
+    });
+    return { p: p, q: q };
+  }
+  function reply(fn) {
+    return Promise.resolve().then(fn).then(function (v) { return { status: 200, text: JSON.stringify(v) }; }, function (e) {
+      if (e instanceof ApiError) { var o = e.extra || {}; o.error = e.code; return { status: e.status, text: JSON.stringify(o) }; }
+      try { console.error('engine: ' + ((e && e.stack) || e)); } catch (x) {}
+      return { status: 502, text: JSON.stringify({ error: 'upstream' }) };
+    });
+  }
+
   /* Stream-scan a provider list (a big library is a 77 MB JSON array): every object two levels
      down ([{..},{..}] or {"1":{..},"2":{..}}) is cut out and parsed on its own. */
   async function scanItems(body, onObj) {
@@ -58,7 +210,7 @@
     }
   }
 
-  function create(host) {
+  function account(host) {
     var net = host.net, store = host.store;
     var kind = '', hosts = [], user = '', pass = '', goodHost = null, ck = '', account = {}, m3u = [];
     var lists = {}, memo = {}, gen = 0, opened = [];
@@ -155,12 +307,12 @@
     function readItem(o, type) {
       var id = str(type === 'series' ? o.series_id : o.stream_id), n = str(o.name);
       if (!id || !n || SEP.test(n)) return null;
-      var y = str(o.releaseDate || o.release_date).slice(0, 4);
+      var y = type === 'live' ? '' : yearOf(n, type === 'vod' ? (o.year || o.releaseDate) : (o.releaseDate || o.release_date));
       return {
         id: id, n: n, i: httpUrl(type === 'series' ? o.cover : o.stream_icon), c: str(o.category_id),
         x: type === 'vod' ? (str(o.container_extension) || 'mp4') : '', r: num(o.rating),
         a: type === 'vod' ? int(o.added) : type === 'series' ? int(o.last_modified) : 0,
-        y: type === 'series' ? y : '', no: int(o.num), ar: int(o.tv_archive) > 0 ? 1 : 0
+        y: y, no: int(o.num), ar: int(o.tv_archive) > 0 ? 1 : 0
       };
     }
     async function fetchItems(url, type) {
@@ -266,28 +418,112 @@
       var o = { id: x.id, n: x.n, i: img(x.i), c: x.c };
       if (kind === 'm3u') return o;
       if (type === 'live') { o.no = x.no; o.ar = x.ar; }
-      else if (type === 'vod') { o.x = x.x; o.r = x.r; o.a = x.a; }
-      else { o.r = x.r; o.a = x.a; o.y = x.y; }
+      else if (type === 'vod') { o.x = x.x; o.r = x.r; o.a = x.a; o.y = Y(x); }
+      else { o.r = x.r; o.a = x.a; o.y = Y(x); }
       return o;
     }
     function checkType(t) { if (t !== 'live' && t !== 'vod' && t !== 'series') throw new ApiError(400, 'type'); }
-    async function items(t, cat, off, lim) {
-      checkType(t);
+    async function items(t, cat, off, lim, q) {
+      checkType(t); q = q || {};
       var L, partial = false;
       if (cat) L = await getCatList(t, cat);
       else if (t !== 'live') { var r = await getNewest(t); L = r.L; partial = r.partial; }
       else L = await getList(t);
+      L = sortFilter(L, q.sort, q.yr, q.minr);
       return { total: L.length, partial: partial, items: L.slice(off, off + lim).map(function (x) { return pub(x, t); }) };
     }
-    async function search(term0) {
-      var term = str(term0).toLowerCase().trim(), out = {};
+    async function search(term0, lang) {
+      var term = foldText(term0), out = {};
       for (var t of ['live', 'vod', 'series']) {
-        var a = [];
-        if (term.length >= 2) {
-          var L; try { L = await getList(t); } catch (e) { L = []; }
-          for (var k = 0; k < L.length && a.length < 60; k++) if (L[k].n.toLowerCase().indexOf(term) >= 0) a.push(pub(L[k], t));
+        var L = [];
+        if (term.length >= 2) { try { L = await getList(t); } catch (e) { L = []; } }
+        out[t] = term.length >= 2 ? searchScored(L, term, lang).map(function (h) { return pub(h[1], t); }) : [];
+      }
+      return out;
+    }
+    async function hero(lang) {
+      if (kind === 'm3u') return { items: [] };
+      var r = await Promise.all([getNewest('vod').catch(function () { return { L: [] }; }), getNewest('series').catch(function () { return { L: [] }; })]);
+      var lg = str(lang).slice(0, 2).toLowerCase();
+      return { items: heroMix(pickHero(r[0].L, 'vod', 9, lg), pickHero(r[1].L, 'series', 6, lg)).map(function (h) { var o = pub(h.x, h.t); o.y = Y(h.x); return { t: h.t, it: o }; }) };
+    }
+    /* Easy Switch: other copies of the same film (language / quality) or the same channel */
+    async function alts(type0, id, lang) {
+      var type = type0 === 'live' ? 'live' : 'vod', L = [];
+      try { L = await getList(type); } catch (e) { L = []; }
+      var me = null; for (var k = 0; k < L.length; k++) if (String(L[k].id) === String(id)) { me = L[k]; break; }
+      if (!me) return { items: [] };
+      var key = copyKey(me.n, type), y = type === 'vod' ? Y(me) : '';
+      if (!key || key.length < 2) return { items: [] };
+      var pre = function (n) { return ((/^\s*\[?([A-Z0-9+]{1,6})/i.exec(n) || [])[1] || '').toUpperCase(); }, mp = pre(me.n), cc = function (v) { return /^[A-Z]{2}$/.test(v); };
+      var mp4 = function (x) { return /^(mp4|m4v)$/i.test(x.x || '') ? 1 : 0; };
+      var out = (copyIndex(L, type).get(key) || []).filter(function (x) {
+        return String(x.id) !== String(id) && !ADULT_T.test(x.n) && (type !== 'vod' || !y || !Y(x) || Y(x) === y) && (type !== 'live' || !(cc(mp) && cc(pre(x.n)) && pre(x.n) !== mp));
+      }).sort(function (p1, p2) { return (type === 'live' ? (pre(p2.n) === mp) - (pre(p1.n) === mp) : 0) || langRank(p1.n, lang) - langRank(p2.n, lang) || mp4(p2) - mp4(p1); });
+      return { items: out.slice(0, 5).map(function (x) { return pub(x, type); }) };
+    }
+    /* Easy Doctor: what works on this account and what the provider refuses — one connection at a time */
+    async function probe(url, ms, measure) {
+      var t0 = Date.now(), r;
+      try { r = await Promise.race([open(url), new Promise(function (_, bad) { setTimeout(function () { bad(new Error('timeout')); }, ms); })]); }
+      catch (e) { return { ok: false, why: 'net', status: 0 }; }
+      try {
+        if (r.status >= 400) { r.cancel(); return { ok: false, why: 'http', status: r.status }; }
+        var it = r.body[Symbol.asyncIterator](), n = 0, first = 0, head = '', t1 = Date.now(), end = t1 + (measure ? 4000 : ms);
+        while (Date.now() < end) {
+          var left = end - Date.now();
+          var c = await Promise.race([it.next(), new Promise(function (ok) { setTimeout(function () { ok({ wait: true }); }, left); })]);
+          if (c.wait || c.done) break;
+          if (!first) first = Date.now() - t0;
+          if (head.length < 600) head += String.fromCharCode.apply(null, Array.prototype.slice.call(c.value, 0, 600));
+          n += c.value.length;
+          if (!measure && n >= 65536) break;
+          if (n > 40e6) break;
         }
-        out[t] = a;
+        r.cancel();
+        if (!n) return { ok: false, why: 'refused', status: 459 };
+        if (n < 4096 && /FAILED TO CONNECT|max(imum)? connection|connection limit/i.test(head)) return { ok: false, why: 'busy', status: 458 };
+        var secs = (Date.now() - t1) / 1000;
+        return { ok: true, ms: first || Date.now() - t0, mbps: measure && secs > 0.3 ? +(n * 8 / secs / 1e6).toFixed(1) : null };
+      } finally { done(r); }
+    }
+    async function doctor() {
+      var out = { kind: kind, checks: {} };
+      if (kind === 'xtream') {
+        var t0 = Date.now();
+        try {
+          var d = JSON.parse(await getText(api())), ui = (d && d.user_info) || {};
+          var acc = { status: str(ui.status), exp: int(ui.exp_date) ? int(ui.exp_date) * 1000 : null, max: int(ui.max_connections), active: int(ui.active_cons), trial: str(ui.is_trial) === '1',
+            formats: Array.isArray(ui.allowed_output_formats) ? ui.allowed_output_formats : [] };
+          Object.keys(acc).forEach(function (k) { account[k] = acc[k]; }); out.account = acc;
+          out.checks.server = { ok: true, ms: Date.now() - t0 };
+        } catch (e) { out.checks.server = { ok: false }; return out; }
+      }
+      var sample = {};
+      var spread = function (L) { return L.length ? [L[0], L[Math.floor(L.length / 3)], L[Math.floor(L.length * 2 / 3)]].filter(function (x, i, A) { return A.indexOf(x) === i; }) : []; };
+      for (var type of ['live', 'vod', 'series']) {
+        if (kind === 'm3u') { var Lm = m3u.filter(function (x) { return x.k === type; }); out[type] = Lm.length; sample[type] = spread(Lm); continue; }
+        var e = await entry(type);
+        out[type] = e.v ? e.v.length : null;
+        if (e.v && e.v.length) { sample[type] = spread(e.v); continue; }
+        try {
+          var cs = await cats(type); out[type + 'Cats'] = cs.length; sample[type] = [];
+          if (type !== 'series') for (var c of spread(cs)) { var Lc = await getCatList(type, c.id); if (Lc.length) sample[type].push(Lc[0]); }
+        } catch (x) { out[type + 'Cats'] = 0; }
+      }
+      var tried = 0;
+      for (var it of (sample.live || [])) {
+        tried++;
+        var pl = play('live', it.id, ''), r = await probe(pl.url, 8000, false);
+        out.checks.live = r.ok ? { ok: true, ms: r.ms, dead: tried - 1 } : Object.assign(r, { tried: tried });
+        if (r.ok || r.why === 'busy' || r.why === 'net') break;
+      }
+      tried = 0;
+      for (var iv of (sample.vod || []).slice(0, 2)) {
+        tried++;
+        var pv = play(kind === 'm3u' ? 'vod' : 'vod', iv.id, iv.x), rv = await probe(pv.url, 8000, true);
+        out.checks.vod = rv.ok ? { ok: true, ms: rv.ms, mbps: rv.mbps, dead: tried - 1 } : Object.assign(rv, { tried: tried });
+        if (rv.ok || rv.why === 'busy') break;
       }
       return out;
     }
@@ -389,8 +625,11 @@
       switch (p) {
         case '/api/logout': kind = ''; return { ok: true };
         case '/api/cats': checkType(t); return { items: await cats(t) };
-        case '/api/items': return items(t, q.cat || '', int(q.off), Math.min(300, Math.max(1, int(q.lim) || 120)));
-        case '/api/search': return search(q.q || '');
+        case '/api/items': return items(t, q.cat || '', int(q.off), Math.min(300, Math.max(1, int(q.lim) || 120)), q);
+        case '/api/search': return search(q.q || '', q.lang || '');
+        case '/api/hero': return hero(q.lang || '');
+        case '/api/alts': return alts(t, q.id || '', q.lang || '');
+        case '/api/doctor': return doctor();
         case '/api/vod': return vod(q.id || '');
         case '/api/series': return series(q.id || '');
         case '/api/epg': return epg(q.id || '');
@@ -398,20 +637,185 @@
         default: throw new ApiError(404, 'not_found');
       }
     }
-    async function call(path, method, body) {
-      var qi = path.indexOf('?'), p = qi < 0 ? path : path.slice(0, qi), q = {};
-      (qi < 0 ? '' : path.slice(qi + 1)).split('&').forEach(function (kv) {
-        if (!kv) return; var e = kv.indexOf('='), k = e < 0 ? kv : kv.slice(0, e), v = e < 0 ? '' : kv.slice(e + 1);
-        try { q[decodeURIComponent(k.replace(/\+/g, ' '))] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (x) {}
-      });
-      try {
-        var b = {}; if (body) { try { b = JSON.parse(body); } catch (x) {} }
-        return { status: 200, text: JSON.stringify(await route(p, method || 'GET', b, q)) };
-      } catch (e) {
-        if (e instanceof ApiError) { var o = e.extra || {}; o.error = e.code; return { status: e.status, text: JSON.stringify(o) }; }
-        return { status: 502, text: JSON.stringify({ error: 'upstream' }) };
-      }
+    return {
+      route: route, streamWorked: streamWorked,
+      kind: function () { return kind; }, info: function () { return account; },
+      getList: getList, getNewest: getNewest, getCatList: getCatList, cats: cats, pub: pub,
+      series: series, alts: alts
+    };
+  }
+
+  /* ───────── sessions: several accounts at once (profiles, Easy Merge, multi-view) ─────────
+     The page sends its session id as ?__sid= (the app bridge has no headers). */
+  function create(host) {
+    var sessions = {}, n = 0, MAX_ACCTS = 6;
+    function newSid(o) { var sid = 'n' + (++n) + '-' + Date.now().toString(36); o.seen = Date.now(); sessions[sid] = o; return sid; }
+    function credKey(b) {
+      if (b.kind === 'm3u') return 'm3u\n' + str(b.url).trim();
+      return 'x\n' + [b.host].concat(b.alts || []).map(function (h) { return str(h).trim().toLowerCase(); }).join(' ') + '\n' + str(b.user).trim() + '\n' + str(b.pass);
     }
+    function trim() {   // keep the newest few accounts in memory; a forgotten one just logs in again (401 no_session)
+      var acc = Object.keys(sessions).filter(function (k) { return sessions[k].t === 'a'; }).sort(function (a, b) { return sessions[b].seen - sessions[a].seen; });
+      acc.slice(MAX_ACCTS).forEach(function (k) { delete sessions[k]; });
+    }
+    async function login(b) {
+      var key = credKey(b);
+      for (var sid in sessions) {
+        var s = sessions[sid];
+        if (s.t === 'a' && s.key === key && Date.now() - s.at < 10 * 60 * 1000) { s.seen = Date.now(); return { sid: sid, kind: s.e.kind(), account: s.e.info() }; }
+      }
+      var e = account(host), r = await e.route('/api/login', 'POST', b, {});
+      var sid2 = newSid({ t: 'a', e: e, key: key, at: Date.now() });
+      trim();
+      r.sid = sid2;
+      return r;
+    }
+    function merge(b) {
+      var ids = (Array.isArray(b.sids) ? b.sids : []).slice(0, 6).map(String), mem = ids.map(function (x) { return sessions[x]; });
+      if (mem.length < 2 || mem.some(function (m) { return !m || m.t !== 'a' || m.e.kind() !== 'xtream'; })) throw new ApiError(400, 'merge_needs_xtream');
+      var names = (Array.isArray(b.names) ? b.names : []).slice(0, 6).map(function (x) { return str(x).slice(0, 30); });
+      var maxes = mem.map(function (m) { return Math.max(1, int(m.e.info().max) || 1); });
+      var sid = newSid({ t: 'm', members: ids, names: names, memo: {} });
+      return { sid: sid, kind: 'merge', account: { status: 'Active', merged: ids.length, max: maxes.reduce(function (a, x) { return a + x; }, 0), maxes: maxes, perAccount: true } };
+    }
+
+    /* Easy Merge: ids become "<account index>~<id>"; lists joined, exact duplicates (same title + year) once */
+    function checkType(t) { if (t !== 'live' && t !== 'vod' && t !== 'series') throw new ApiError(400, 'type'); }
+    function tagK(k, x) { var o = {}; for (var f in x) o[f] = x[f]; o.id = k + '~' + x.id; o.c = x.c != null && x.c !== '' ? k + '~' + x.c : x.c; o._k = k; return o; }
+    function dupKey(x, live) { return foldText(x.n) + '|' + (live ? '' : Y(x)); }
+    async function mergeRoute(s, p, b, q) {
+      var mem = s.members.map(function (id) { return sessions[id]; });
+      if (mem.some(function (m) { return !m; })) { throw new ApiError(401, 'no_session'); }
+      mem.forEach(function (m) { m.seen = Date.now(); });
+      var E = mem.map(function (m) { return m.e; });
+      var split = function (v) { var m = /^(\d+)~([\s\S]*)$/.exec(str(v)); return m && E[+m[1]] ? { k: +m[1], v: m[2] } : null; };
+      var pubM = function (x, t) { var o = E[x._k].pub(x, t); o.id = x.id; if (o.c !== undefined) o.c = x.c; return o; };
+      var label = function (k) { return s.names[k] || String(k + 1); };
+      var lang = q.lang || '', t = q.type || '';
+      function mergeLists(name, lists, live) {
+        var c = s.memo['M' + name];
+        if (c && c.srcs.length === lists.length && c.srcs.every(function (L, i) { return L === lists[i]; })) return c.out;
+        var seen = new Set(), out = [];
+        lists.forEach(function (L, k) { L.forEach(function (x) { var d = dupKey(x, live); if (seen.has(d)) return; seen.add(d); out.push(tagK(k, x)); }); });
+        if (!live) out.sort(function (p1, p2) { return (p2.a || 0) - (p1.a || 0); });
+        s.memo['M' + name] = { srcs: lists, out: out };
+        return out;
+      }
+      async function joined(t1, cap) {
+        var rs = await Promise.all(E.map(function (e) { return (t1 === 'live' ? e.getList(t1).then(function (L) { return { L: L }; }) : e.getNewest(t1)).catch(function () { return { L: [], partial: true }; }); }));
+        var partial = rs.some(function (r) { return r.partial; });
+        if (partial) { var all = []; rs.forEach(function (r, k) { r.L.slice(0, cap).forEach(function (x) { all.push(tagK(k, x)); }); }); return { partial: true, L: all }; }
+        return { partial: false, L: mergeLists(t1, rs.map(function (r) { return r.L; }), t1 === 'live') };
+      }
+      var fwd = function (k, path, extra) { var q2 = {}; for (var f in q) q2[f] = q[f]; for (var g in extra) q2[g] = extra[g]; return E[k].route(path, 'GET', {}, q2); };
+
+      if (p === '/api/logout') { return { ok: true }; }
+      if (p === '/api/cats') {
+        checkType(t);
+        var all = await Promise.all(E.map(function (e) { return e.cats(t).catch(function () { return []; }); }));
+        var outc = []; all.forEach(function (C, k) { C.forEach(function (c) { outc.push({ id: k + '~' + c.id, name: c.name + ' · ' + label(k) }); }); });
+        return { items: outc };
+      }
+      if (p === '/api/items') {
+        checkType(t);
+        var off = Math.max(0, int(q.off)), lim = Math.min(300, Math.max(1, int(q.lim) || 120)), L, partial = false;
+        if (q.cat) {
+          var c = split(q.cat); if (!c) throw new ApiError(404, 'not_found');
+          var key = 'K' + t + q.cat, src = await E[c.k].getCatList(t, c.v), mc = s.memo[key];
+          L = mc && mc.src === src ? mc.out : src.map(function (x) { return tagK(c.k, x); });
+          s.memo[key] = { src: src, out: L };
+        } else { var jr = await joined(t, 400); L = jr.L; partial = jr.partial; }
+        L = sortFilter(L, q.sort, q.yr, q.minr);
+        return { total: L.length, partial: partial, items: L.slice(off, off + lim).map(function (x) { return pubM(x, t); }) };
+      }
+      if (p === '/api/hero') {
+        var hr = await Promise.all([joined('vod', 300), joined('series', 300)]), lg = str(lang).slice(0, 2).toLowerCase();
+        return { items: heroMix(pickHero(hr[0].L, 'vod', 9, lg), pickHero(hr[1].L, 'series', 6, lg)).map(function (h) { var o = pubM(h.x, h.t); o.y = Y(h.x); return { t: h.t, it: o }; }) };
+      }
+      if (p === '/api/search') {
+        var term = foldText(q.q);
+        if (term.length < 2) return { live: [], vod: [], series: [] };
+        var outs = {};
+        for (var ty of ['live', 'vod', 'series']) {
+          var per = await Promise.all(E.map(function (e) { return e.getList(ty).catch(function () { return []; }); }));
+          var hits = [], seen = new Set();
+          per.forEach(function (Lk, k) { searchScored(Lk, term, lang).forEach(function (h) { hits.push([h[0], k, h[1]]); }); });
+          hits.sort(function (x, y) { return x[0] - y[0]; });
+          outs[ty] = [];
+          for (var h of hits) { var d = dupKey(h[2], ty === 'live'); if (seen.has(d)) continue; seen.add(d); outs[ty].push(pubM(tagK(h[1], h[2]), ty)); if (outs[ty].length >= 60) break; }
+        }
+        return outs;
+      }
+      if (p === '/api/alts' && t === 'ep') {   // the same episode of the same show on the other accounts
+        var sh = split(q.show), se = str(q.se), ep = str(q.e), items = [];
+        if (!sh) return { items: items };
+        var L0 = []; try { L0 = await E[sh.k].getList('series'); } catch (x) {}
+        var me = L0.filter(function (x) { return String(x.id) === sh.v; })[0]; if (!me) return { items: items };
+        for (var k = 0; k < E.length && items.length < 3; k++) {
+          if (k === sh.k) continue;
+          var Lk = []; try { Lk = await E[k].getList('series'); } catch (x) {}
+          var cand = (copyIndex(Lk, 'series').get(copyKey(me.n, 'series')) || []).filter(function (z) { return !ADULT_T.test(z.n); })
+            .sort(function (p1, p2) { return langRank(p1.n, lang) - langRank(p2.n, lang); }).slice(0, 2);
+          for (var cd of cand) {
+            var sj = {}; try { sj = await E[k].series(String(cd.id)); } catch (x) {}
+            var S = (sj.seasons || []).filter(function (x) { return String(x.n) === se; })[0], hit = S && (S.eps || []).filter(function (x) { return String(x.e) === ep; })[0];
+            if (hit) { items.push({ id: k + '~' + hit.id, x: hit.x, n: cd.n + ' · ' + label(k) }); break; }
+          }
+        }
+        return { items: items };
+      }
+      if (p === '/api/alts') {
+        var id = split(q.id); if (!id) return { items: [] };
+        var type = t === 'live' ? 'live' : 'vod', ai = [];
+        var La = []; try { La = await E[id.k].getList(type); } catch (x) {}
+        var mine = La.filter(function (x) { return String(x.id) === id.v; })[0];
+        if (mine) {   // first: the very same title on the other accounts (the account itself may be what fails)
+          var dk = dupKey(mine, type === 'live'), y0 = Y(mine);
+          for (var k2 = 0; k2 < E.length; k2++) {
+            if (k2 === id.k) continue;
+            var Lb = []; try { Lb = await E[k2].getList(type); } catch (x) {}
+            var same = (copyIndex(Lb, type).get(copyKey(mine.n, type)) || []).filter(function (z) { return !ADULT_T.test(z.n) && (type !== 'vod' || !y0 || !Y(z) || Y(z) === y0); })
+              .sort(function (p1, p2) { return (dupKey(p2, type === 'live') === dk) - (dupKey(p1, type === 'live') === dk) || langRank(p1.n, lang) - langRank(p2.n, lang); });
+            if (same[0]) ai.push(pubM(tagK(k2, same[0]), type));
+          }
+        }
+        var own = await E[id.k].alts(type, id.v, lang);
+        own.items.forEach(function (x) { x.id = id.k + '~' + x.id; if (x.c != null && x.c !== '') x.c = id.k + '~' + x.c; ai.push(x); });
+        return { items: ai.slice(0, 5) };
+      }
+      if (p === '/api/vod' || p === '/api/series' || p === '/api/epg' || p === '/api/play') {
+        var iv = split(q.id); if (!iv) throw new ApiError(404, 'not_found');
+        var r = await fwd(iv.k, p, { id: iv.v });
+        if (p === '/api/series') { (r.seasons || []).forEach(function (sx) { (sx.eps || []).forEach(function (e) { e.id = iv.k + '~' + e.id; }); }); r.id = q.id; }
+        if (p === '/api/play') r.acct = iv.k;
+        return r;
+      }
+      if (p === '/api/doctor') {
+        var parts = await Promise.all(E.map(function (e, k) {
+          var cap = new Promise(function (ok) { setTimeout(function () { ok({ kind: 'xtream', checks: { server: { ok: false } } }); }, 45000); });
+          return Promise.race([e.route('/api/doctor', 'GET', {}, {}), cap]).then(function (j) { var o = { name: label(k) }; for (var f in j) o[f] = j[f]; return o; }, function () { return { name: label(k), kind: 'xtream', checks: {} }; });
+        }));
+        return { kind: 'merge', parts: parts };
+      }
+      throw new ApiError(404, 'not_found');
+    }
+
+    async function route(p, method, b, q) {
+      if (p === '/api/login') return login(b);
+      if (p === '/api/merge') return merge(b);
+      var s = sessions[q.__sid || ''];
+      if (!s) throw new ApiError(401, 'no_session');
+      s.seen = Date.now();
+      if (p === '/api/logout') { if (s.t === 'm') delete sessions[q.__sid]; return { ok: true }; }
+      if (s.t === 'm') return mergeRoute(s, p, b, q);
+      return s.e.route(p, method, b, q);
+    }
+    function call(path, method, body) {
+      var pq = parseQuery(path), b = {};
+      if (body) { try { b = JSON.parse(body); } catch (x) {} }
+      return reply(function () { return route(pq.p, method || 'GET', b, pq.q); });
+    }
+    function streamWorked(url) { for (var sid in sessions) if (sessions[sid].t === 'a') sessions[sid].e.streamWorked(url); }
     return { call: call, streamWorked: streamWorked, b64u: b64u };
   }
 

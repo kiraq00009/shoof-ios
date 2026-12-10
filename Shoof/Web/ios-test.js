@@ -29,7 +29,9 @@
     }, 12000);
     setTimeout(function () {
       log('playing mkv episode 9021 (2 audio eng/ara + subs ara/eng) from 22s');
-      window.ShoofNative.play(JSON.stringify({ type: 'ep', id: '9021', x: 'mkv', title: 'Lighthouse', sub: 'S1 E2', startAt: 22, episodes: [{ id: '9020', x: 'mp4', t: 'E1', se: 1, e: 1 }, { id: '9021', x: 'mkv', t: 'E2', se: 1, e: 2 }], epIndex: 1 }));
+      window.ShoofNative.play(JSON.stringify({ type: 'ep', id: '9021', x: 'mkv', title: 'Lighthouse', sub: 'S1 E2', startAt: 22, episodes: [{ id: '9020', x: 'mp4', t: 'E1', se: 1, e: 1 }, { id: '9021', x: 'mkv', t: 'E2', se: 1, e: 2 }], epIndex: 1,
+        /* then: four live channels in multi-view (the player opens it by itself in this test) */
+        testNext: { type: 'live', id: '100', title: 'Live', index: 0, account: { max: 4 }, testMV: true, list: [{ id: '100', n: 'Ch 100' }, { id: '101', n: 'Ch 101' }, { id: '102', n: 'Ch 102' }, { id: '103', n: 'Ch 103' }] } }));
     }, 22000);
   }
 })();

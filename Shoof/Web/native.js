@@ -14,6 +14,9 @@
     if (typeof path === 'string' && path.indexOf('/api/') === 0) {
       return new Promise(function (res) {
         var id = ++seq; wait[id] = res;
+        var sid = opt && opt.headers && opt.headers['X-Shoof-Session'];   // the bridge has no headers: the session rides in the query
+        if (sid) window.__shoofSid = sid;   // the player asks the engine for addresses with the page's current session
+        if (sid) path += (path.indexOf('?') < 0 ? '?' : '&') + '__sid=' + encodeURIComponent(sid);
         ShoofNative.api(id, path, (opt && opt.method) || 'GET', (opt && opt.body) || '');
       });
     }
@@ -37,7 +40,8 @@
       var opts = {
         type: o.type, id: o.id, x: o.x || '', title: o.title || '', sub: o.sub || '', startAt: o.startAt || 0,
         index: o.index || 0, epIndex: o.epIndex || 0,
-        list: o.type === 'live' ? slim(o.list, function (c) { return { id: c.id, n: c.n }; }) : null,
+        list: o.type === 'live' ? slim(o.list, function (c) { return { id: c.id, n: c.n, no: c.no || 0 }; }) : null,
+        account: o.account ? { max: o.account.max || 0, perAccount: !!o.account.perAccount } : null,
         episodes: slim(o.episodes, function (e) { return { id: e.id, x: e.x, t: e.t || e.n || '', se: e.se, e: e.e }; })
       };
       window.__shoofProgress = function (k, tm, dur) {

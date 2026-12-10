@@ -29,6 +29,9 @@
     set: function (k, v) { return fetch('/_store/' + k, { method: 'POST', body: v }).catch(function () {}); }
   };
   var engine = ShoofEngine.create({ net: net, store: store });
+  var cur = null;   // what the player is showing (multi-view picks its screens from cur.list)
+  var sidQ = function () { return window.__shoofSid ? '&__sid=' + encodeURIComponent(window.__shoofSid) : ''; };
+  var getJ = function (path) { return engine.call(path + sidQ(), 'GET', '').then(function (r) { return r.status === 200 ? JSON.parse(r.text) : null; }); };
   window.__shoofEngine = engine;
 
   window.ShoofNative = {
@@ -39,8 +42,10 @@
     play: function (opts) {
       var o = JSON.parse(opts);
       o.lang = document.documentElement.lang || '';
+      ['snd', 'fit', 'cue'].forEach(function (k) { try { o[k] = localStorage.getItem('shoof:' + k) || ''; } catch (e) {} });   // the player's own choices, kept with the site's
+      cur = o;
       var one = function (type, id, x) {
-        return engine.call('/api/play?type=' + type + '&id=' + encodeURIComponent(id) + '&x=' + encodeURIComponent(x || ''), 'GET', '')
+        return engine.call('/api/play?type=' + type + '&id=' + encodeURIComponent(id) + '&x=' + encodeURIComponent(x || '') + sidQ(), 'GET', '')
           .then(function (r) { return r.status === 200 ? JSON.parse(r.text).alts : []; });
       };
       var jobs;
@@ -53,9 +58,26 @@
         wk.shoof.postMessage({ cmd: 'play', opts: o });
       });
     },
+    full: true,   // this engine has Easy Merge + the account check
     isTv: function () { return false; },
     version: function () { return window.__shoofVersion || ''; }
   };
+  /* multi-view: Swift asks for one screen's channel; in a merged library each screen takes a free account's line */
+  window.__shoofMv = function (req, idx, used) {
+    var reply = function (r) { wk.shoof.postMessage({ cmd: 'mv', req: req, r: r }); };
+    var c = cur && cur.list && cur.list[idx]; if (!c) { reply(null); return; }
+    var acctOf = function (id) { var m = /^(\d+)~/.exec(String(id)); return m ? m[1] : ''; };
+    var pick = Promise.resolve(c);
+    if (cur.account && cur.account.perAccount && used.indexOf(acctOf(c.id)) >= 0)
+      pick = getJ('/api/alts?type=live&id=' + encodeURIComponent(c.id) + '&lang=' + (cur.lang || '')).then(function (j) {
+        return ((j && j.items) || []).filter(function (x) { return used.indexOf(acctOf(x.id)) < 0; })[0] || null;
+      });
+    pick.then(function (cc) {
+      if (!cc) { reply(null); return; }
+      return getJ('/api/play?type=live&id=' + encodeURIComponent(cc.id)).then(function (j) { reply(j && j.alts && j.alts.length ? { urls: j.alts, acct: acctOf(cc.id), n: cc.n } : null); });
+    }).catch(function () { reply(null); });
+  };
+  window.__shoofPref = function (k, v) { try { localStorage.setItem('shoof:' + k, v); } catch (e) {} };
   /* Swift tells us which address actually streamed */
   window.__shoofWorked = function (url) { engine.streamWorked(url); };
 })();
