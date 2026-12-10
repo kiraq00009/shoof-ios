@@ -35,6 +35,11 @@
   window.__shoofEngine = engine;
 
   window.ShoofNative = {
+    // saved accounts: Keychain (this device only) through /_kc/
+    vault: {
+      get: function () { return fetch('/_kc/pls').then(function (r) { return r.ok ? r.text() : null; }, function () { return null; }); },
+      set: function (v) { return fetch('/_kc/pls', { method: 'POST', body: v }).then(function (r) { return r.ok; }, function () { return false; }); }
+    },
     api: function (id, path, method, body) {
       engine.call(path, method, body).then(function (r) { window.__shoofCb(id, r.status, r.text); });
     },

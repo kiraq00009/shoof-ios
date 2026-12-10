@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import Security
 
 /*
  * Everything the page loads comes through shoof://app/…
@@ -56,6 +57,7 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
         let path = url.path
         if path.hasPrefix("/_net/") { return net(t, String(path.dropFirst(6))) }
         if path.hasPrefix("/_store/") { return store(t, String(path.dropFirst(8))) }
+        if path.hasPrefix("/_kc/") { return keychain(t, String(path.dropFirst(5))) }
         if path.hasPrefix("/img/") { return image(t, String(path.dropFirst(5))) }
         file(t, path)
     }
@@ -83,6 +85,34 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
     }
 
     /* ── saved lists ── */
+    /* ── saved accounts (with passwords): iOS Keychain, this device only, never in files or logs ── */
+    private func keychain(_ t: WKURLSchemeTask, _ key: String) {
+        let safe = key.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        if safe.isEmpty { return respond(t, 400, "text/plain", Data()) }
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                   kSecAttrService as String: "shoof.vault",
+                                   kSecAttrAccount as String: safe]
+        if t.request.httpMethod == "POST" {
+            let body = t.request.httpBody ?? readStream(t.request.httpBodyStream)
+            DispatchQueue.global(qos: .userInitiated).async {
+                SecItemDelete(base as CFDictionary)
+                var add = base
+                add[kSecValueData as String] = body
+                add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                let st = SecItemAdd(add as CFDictionary, nil)
+                self.respond(t, st == errSecSuccess ? 200 : 500, "application/json", Data(st == errSecSuccess ? "{\"ok\":true}".utf8 : "{\"ok\":false}".utf8))
+            }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            var q = base
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            var out: AnyObject?
+            if SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data { self.respond(t, 200, "application/json", d) }
+            else { self.respond(t, 404, "application/json", Data("null".utf8)) }
+        }
+    }
     private func store(_ t: WKURLSchemeTask, _ key: String) {
         let safe = key.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
         if safe.isEmpty { return respond(t, 400, "text/plain", Data()) }

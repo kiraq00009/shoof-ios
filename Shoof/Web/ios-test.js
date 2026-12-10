@@ -26,6 +26,11 @@
     setTimeout(function () {
       var h = document.querySelector('#meta h1');
       log('home hero=' + (h && h.textContent) + ' cards=' + document.querySelectorAll('#shelves .pc, #shelves .chc').length);
+      // saved accounts must be in the Keychain, not in the page (no password shown: only counts)
+      fetch('/_kc/pls').then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) {
+        var n = -1; try { n = JSON.parse(t).length; } catch (e) {}
+        log('vault keychain=' + n + ' pageCopy=' + (localStorage.getItem('shoof:pls') ? 'YES' : 'no'));
+      });
     }, 12000);
     setTimeout(function () {
       log('playing mkv episode 9021 (2 audio eng/ara + subs ara/eng) from 22s');

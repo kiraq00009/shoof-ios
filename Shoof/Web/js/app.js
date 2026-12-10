@@ -79,6 +79,24 @@
       }
     };
   })();
+  /* inside the apps the accounts go to the phone's own secure store (iOS Keychain); what an older
+     version kept in the page is moved there once, then removed from the page */
+  var NV = window.ShoofNative && window.ShoofNative.vault;
+  if (NV) Vault = (function (web) {
+    return {
+      on: true,
+      load: function () {
+        return NV.get().then(function (txt) {
+          var list = null; try { list = JSON.parse(txt); } catch (e) {}
+          if (Array.isArray(list)) return { list: list, plain: false };
+          return web.load().then(function (g) { return { list: g.list, plain: g.list.length > 0, lost: g.lost }; });
+        });
+      },
+      save: function (getList) {
+        return NV.set(JSON.stringify(getList())).then(function (ok) { if (ok) LS.del('pls'); else return web.save(getList); });
+      }
+    };
+  })(Vault);
   function savePls() { return Vault.save(function () { return S.pls; }); }
   var S = {
     pls: [],                         // [{id,name,kind,host,user,pass,url}] — filled from the Vault before the first render
