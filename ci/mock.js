@@ -36,7 +36,7 @@ function seriesInfo(id) {
     if (!s) return { info: {}, episodes: {} };
     const eps = {};
     for (let se = 1; se <= 2 + (i % 2); se++) eps[se] = Array.from({ length: 6 + (i % 4) }, (_, e) => ({
-        id: String(9000 + i * 100 + se * 20 + e), episode_num: e + 1, title: s.name + ' S' + se + 'E' + (e + 1), container_extension: 'mp4',
+        id: String(9000 + i * 100 + se * 20 + e), episode_num: e + 1, title: s.name + ' S' + se + 'E' + (e + 1), container_extension: e === 1 ? 'mkv' : 'mp4',
         info: { duration: '00:4' + (e % 9) + ':00', plot: 'Episode ' + (e + 1) + ' — things get complicated.', movie_image: back(i + e) }
     }));
     return { info: { name: s.name, cover: s.cover, plot: s.plot, genre: 'Drama, Mystery', cast: 'A. Writer, B. Actor, C. Person', rating: s.rating, releaseDate: s.releaseDate, backdrop_path: [back(i)] }, episodes: eps };
@@ -105,7 +105,7 @@ http.createServer((req, res) => {
     m = /^\/live\/([^/]+)\/([^/]+)\/\d+\/seg\/(\d+)\.ts$/.exec(p) || /^\/live\/([^/]+)\/([^/]+)\/seg\/(\d+)\.ts$/.exec(p);
     if (m) return sendFile(req, res, path.join(M, 'live', 'seg' + m[3] + '.ts'), 'video/mp2t');
     m = /^\/(movie|series)\/([^/]+)\/([^/]+)\/\d+\.(mp4|mkv)$/.exec(p);
-    if (m && m[2] === USER && m[3] === PASS) return sendFile(req, res, path.join(M, 'movie.mp4'), m[4] === 'mkv' ? 'video/x-matroska' : 'video/mp4');
+    if (m && m[2] === USER && m[3] === PASS) return m[4] === 'mkv' ? sendFile(req, res, path.join(M, 'subs.mkv'), 'video/x-matroska') : sendFile(req, res, path.join(M, 'movie.mp4'), 'video/mp4');   // subs.mkv: 2 audio + ar/en subtitles
     if (p === '/list.m3u') {
         let s = '#EXTM3U\n';
         live.forEach(c => { s += `#EXTINF:-1 tvg-logo="${c.stream_icon}" group-title="${liveCats.find(x => x[0] === c.category_id)[1]}",${c.name}\n${BASE}/live/${USER}/${PASS}/${c.stream_id}.m3u8\n`; });

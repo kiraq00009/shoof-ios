@@ -5,3 +5,6 @@ Podfile.lock
 dd/
 sd/
 _ipa/
+seed.local.json
+dist/
+store_add_easyplayer.js

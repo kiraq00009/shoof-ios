@@ -38,7 +38,7 @@
         type: o.type, id: o.id, x: o.x || '', title: o.title || '', sub: o.sub || '', startAt: o.startAt || 0,
         index: o.index || 0, epIndex: o.epIndex || 0,
         list: o.type === 'live' ? slim(o.list, function (c) { return { id: c.id, n: c.n }; }) : null,
-        episodes: slim(o.episodes, function (e) { return { id: e.id, x: e.x, t: e.t, se: e.se, e: e.e }; })
+        episodes: slim(o.episodes, function (e) { return { id: e.id, x: e.x, t: e.t || e.n || '', se: e.se, e: e.e }; })
       };
       window.__shoofProgress = function (k, tm, dur) {
         if (o.episodes) { o.epIndex = k; o.id = o.episodes[k].id; }

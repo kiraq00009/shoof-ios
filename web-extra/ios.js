@@ -45,7 +45,7 @@
       };
       var jobs;
       if (o.type === 'live' && o.list) jobs = o.list.map(function (c) { return one('live', c.id, ''); });
-      else if (o.episodes) jobs = o.episodes.map(function (e) { return one('ep', e.id, e.x); });
+      else if (o.episodes) jobs = o.episodes.map(function (e) { return one(o.type === 'vod' ? 'vod' : 'ep', e.id, e.x); });   /* a «my channels» run is films, not episodes */
       else jobs = [one(o.type, o.id, o.x)];
       Promise.all(jobs).then(function (urls) {
         o.urls = urls;

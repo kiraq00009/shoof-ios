@@ -30,6 +30,7 @@ final class PlayerVC: UIViewController {
     private var lastReport = Date.distantPast
     private var openedAt = Date()
     private var worked = false
+    private var tracksPicked = false
     private var seeking = false
     private var lastState: VLCMediaPlayerState = .stopped
     private var lastTimeMs: Int32 = -1, stuckSince: Date?
@@ -174,7 +175,7 @@ final class PlayerVC: UIViewController {
         if seconds > 5 { m.addOption(":start-time=\(Int(seconds))") }
         player.media = m
         player.play()
-        openedAt = Date(); worked = false; lastTimeMs = -1; stuckSince = nil
+        openedAt = Date(); worked = false; tracksPicked = false; lastTimeMs = -1; stuckSince = nil
         playB.setImage(UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .semibold)), for: .normal)
         updateTitles()
     }
@@ -186,6 +187,7 @@ final class PlayerVC: UIViewController {
 
     private func tick() {
         if !overlay.isHidden, Date() > hideAt, player.isPlaying, !seeking { overlay.isHidden = true }
+        if !tracksPicked && worked && player.isPlaying && (live || player.time.intValue > 600) { autoTracks() }
         let st = player.state
         let t = player.time.intValue, d = player.media?.length.intValue ?? 0
         switch st {
@@ -265,6 +267,29 @@ final class PlayerVC: UIViewController {
         let d = player.media?.length.intValue ?? 0
         if d > 0 { player.time = VLCTime(int: Int32(Double(d) * Double(slider.value))) }
         seeking = false; showOverlay()
+    }
+    /* Once per media, like the website: the audio and the provider subtitles in the app's language, when the file has them. */
+    private func autoTracks() {
+        tracksPicked = true
+        let lang = String(((o["lang"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? Locale.preferredLanguages.first ?? "en").prefix(2)).lowercased()
+        let words: [String: [String]] = [
+            "ar": ["arab", "ara", "عرب"], "en": ["english", "eng"], "fr": ["french", "fra", "fre", "franç"],
+            "tr": ["turk", "tur", "türk"], "es": ["spanish", "spa", "esp"], "de": ["german", "deu", "ger", "deutsch"]]
+        let w = words[lang] ?? [lang]
+        func mine(_ n: Any) -> Bool { let l = "\(n)".lowercased(); return w.contains { l.contains($0) } }
+        func pairs(_ names: Any?, _ idx: Any?) -> [(Any, Int32)] {
+            let n = (names as? [Any]) ?? [], i = (idx as? [Any]) ?? []
+            return zip(n, i).compactMap { a, b in (b as? NSNumber).map { (a, $0.int32Value) } }.filter { $0.1 >= 0 }
+        }
+        var dubbed = false
+        if let a = pairs(player.audioTrackNames, player.audioTrackIndexes).first(where: { mine($0.0) }) {
+            dubbed = true
+            if a.1 != player.currentAudioTrackIndex { player.currentAudioTrackIndex = a.1 }
+        }
+        if let s = pairs(player.videoSubTitlesNames, player.videoSubTitlesIndexes).first(where: { mine($0.0) }) {
+            player.currentVideoSubTitleIndex = s.1
+        }
+        NSLog("shoof: tracks lang=%@ dubbed=%d audio=%d sub=%d", lang, dubbed ? 1 : 0, player.currentAudioTrackIndex, player.currentVideoSubTitleIndex)
     }
     @objc private func tracksTap() {
         let a = UIAlertController(title: tr("الصوت والترجمة", "Audio & subtitles"), message: nil, preferredStyle: .actionSheet)

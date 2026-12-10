@@ -18,6 +18,7 @@
       .then(function () {
         localStorage.setItem('shoof:pls', JSON.stringify([{ id: 'ptest', kind: 'xtream', name: 'Mock', host: 'http://127.0.0.1:4901', user: 'tester', pass: 'test123', alts: [] }]));
         localStorage.setItem('shoof:cur', JSON.stringify('ptest'));
+        localStorage.setItem('shoof:lang', 'ar');   // Arabic UI: the player should pick the Arabic subtitles by itself
         location.hash = '#/home'; location.reload();
       });
   } else if (step === '1') {
@@ -27,8 +28,8 @@
       log('home hero=' + (h && h.textContent) + ' cards=' + document.querySelectorAll('#shelves .pc, #shelves .chc').length);
     }, 12000);
     setTimeout(function () {
-      log('playing 118');
-      window.ShoofNative.play(JSON.stringify({ type: 'live', id: '118', title: 'Test 118', list: [{ id: '118', n: 'Multi 118' }, { id: '101', n: 'Demo 101' }], index: 0 }));
+      log('playing mkv episode 9021 (2 audio eng/ara + subs ara/eng) from 22s');
+      window.ShoofNative.play(JSON.stringify({ type: 'ep', id: '9021', x: 'mkv', title: 'Lighthouse', sub: 'S1 E2', startAt: 22, episodes: [{ id: '9020', x: 'mp4', t: 'E1', se: 1, e: 1 }, { id: '9021', x: 'mkv', t: 'E2', se: 1, e: 2 }], epIndex: 1 }));
     }, 22000);
   }
 })();
