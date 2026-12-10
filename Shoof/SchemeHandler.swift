@@ -1,0 +1,191 @@
+import Foundation
+import WebKit
+
+/*
+ * Everything the page loads comes through shoof://app/…
+ *   /_net/<b64url>   GET to the user's provider, streamed back (no CORS, plain http allowed)
+ *   /_store/<key>    GET / POST a saved list (Caches/lists)
+ *   /img/<b64url>    a poster or logo, cached on disk
+ *   anything else    a file of the bundled site (unknown routes → index.html)
+ */
+final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
+    static let UA = "VLC/3.0.20 LibVLC/3.0.20"
+    private let web = Bundle.main.url(forResource: "Web", withExtension: nil)!
+    private let lists: URL = {
+        let u = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("lists", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }()
+    private lazy var session: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 60
+        c.httpAdditionalHeaders = ["User-Agent": SchemeHandler.UA]
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: c, delegate: self, delegateQueue: nil)
+    }()
+    private lazy var images: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.timeoutIntervalForRequest = 20
+        c.urlCache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 200 << 20, diskPath: "shoof-img")
+        c.requestCachePolicy = .returnCacheDataElseLoad
+        return URLSession(configuration: c)
+    }()
+
+    /* tasks the page still waits on; WebKit crashes if we answer a stopped one */
+    private let lock = NSLock()
+    private var live = Set<ObjectIdentifier>()
+    private var byData = [Int: WKURLSchemeTask]()           // URLSession task id → page task
+    private var dataOf = [ObjectIdentifier: URLSessionDataTask]()
+
+    private func alive(_ t: WKURLSchemeTask) -> Bool { lock.lock(); defer { lock.unlock() }; return live.contains(ObjectIdentifier(t)) }
+    private func finish(_ t: WKURLSchemeTask) { lock.lock(); live.remove(ObjectIdentifier(t)); lock.unlock() }
+
+    private func respond(_ t: WKURLSchemeTask, _ status: Int, _ type: String, _ data: Data, _ extra: [String: String] = [:]) {
+        DispatchQueue.main.async {
+            guard self.alive(t) else { return }
+            var h = extra; h["Content-Type"] = type; h["Content-Length"] = String(data.count); h["Cache-Control"] = "no-store"
+            let r = HTTPURLResponse(url: t.request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: h)!
+            t.didReceive(r); t.didReceive(data); t.didFinish()
+            self.finish(t)
+        }
+    }
+
+    func webView(_ webView: WKWebView, start t: WKURLSchemeTask) {
+        lock.lock(); live.insert(ObjectIdentifier(t)); lock.unlock()
+        guard let url = t.request.url else { return respond(t, 400, "text/plain", Data()) }
+        let path = url.path
+        if path.hasPrefix("/_net/") { return net(t, String(path.dropFirst(6))) }
+        if path.hasPrefix("/_store/") { return store(t, String(path.dropFirst(8))) }
+        if path.hasPrefix("/img/") { return image(t, String(path.dropFirst(5))) }
+        file(t, path)
+    }
+
+    func webView(_ webView: WKWebView, stop t: WKURLSchemeTask) {
+        lock.lock()
+        live.remove(ObjectIdentifier(t))
+        let d = dataOf.removeValue(forKey: ObjectIdentifier(t))
+        if let d = d { byData.removeValue(forKey: d.taskIdentifier) }
+        lock.unlock()
+        d?.cancel()
+    }
+
+    /* ── bundled site ── */
+    private static let MIME = ["html": "text/html; charset=utf-8", "js": "application/javascript; charset=utf-8", "css": "text/css; charset=utf-8",
+                               "svg": "image/svg+xml", "png": "image/png", "json": "application/json", "webmanifest": "application/manifest+json",
+                               "woff2": "font/woff2", "vtt": "text/vtt", "txt": "text/plain"]
+    private func file(_ t: WKURLSchemeTask, _ path: String) {
+        var p = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if p.isEmpty || !p.contains(".") { p = "index.html" }
+        if p.contains("..") { return respond(t, 403, "text/plain", Data()) }
+        let u = web.appendingPathComponent(p)
+        guard let d = try? Data(contentsOf: u) else { return respond(t, 404, "text/plain", Data()) }
+        respond(t, 200, SchemeHandler.MIME[u.pathExtension.lowercased()] ?? "application/octet-stream", d)
+    }
+
+    /* ── saved lists ── */
+    private func store(_ t: WKURLSchemeTask, _ key: String) {
+        let safe = key.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        if safe.isEmpty { return respond(t, 400, "text/plain", Data()) }
+        let f = lists.appendingPathComponent(safe + ".json")
+        if t.request.httpMethod == "POST" {
+            let body = t.request.httpBody ?? readStream(t.request.httpBodyStream)
+            DispatchQueue.global(qos: .utility).async {
+                // keep at most a handful of saved lists (each account × 3 types)
+                try? body.write(to: f, options: .atomic)
+                self.prune()
+                self.respond(t, 200, "application/json", Data("{\"ok\":true}".utf8))
+            }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            if let d = try? Data(contentsOf: f) { self.respond(t, 200, "application/json", d) }
+            else { self.respond(t, 404, "application/json", Data("null".utf8)) }
+        }
+    }
+    private func readStream(_ s: InputStream?) -> Data {
+        guard let s = s else { return Data() }
+        var out = Data(); var buf = [UInt8](repeating: 0, count: 65536)
+        s.open(); defer { s.close() }
+        while s.hasBytesAvailable { let n = s.read(&buf, maxLength: buf.count); if n <= 0 { break }; out.append(buf, count: n) }
+        return out
+    }
+    private func prune() {
+        let fm = FileManager.default
+        guard let all = try? fm.contentsOfDirectory(at: lists, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let sorted = all.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a > b
+        }
+        for f in sorted.dropFirst(15) { try? fm.removeItem(at: f) }
+    }
+
+    /* ── posters ── */
+    static func unb64u(_ s: String) -> String? {
+        var b = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b.count % 4 != 0 { b += "=" }
+        guard let d = Data(base64Encoded: b) else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+    private func image(_ t: WKURLSchemeTask, _ b64: String) {
+        guard let s = SchemeHandler.unb64u(b64), let u = URL(string: s), u.scheme == "http" || u.scheme == "https" else {
+            return respond(t, 404, "image/png", Data())
+        }
+        var req = URLRequest(url: u); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        images.dataTask(with: req) { d, r, _ in
+            let code = (r as? HTTPURLResponse)?.statusCode ?? 0
+            let type = (r as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
+            if let d = d, code < 400, type.hasPrefix("image/") || d.count > 64 {
+                self.respond(t, 200, type.hasPrefix("image/") ? type : "image/jpeg", d, ["Cache-Control": "max-age=86400"])
+            } else { self.respond(t, 404, "image/png", Data()) }
+        }.resume()
+    }
+
+    /* ── provider traffic, streamed ── */
+    private func net(_ t: WKURLSchemeTask, _ b64: String) {
+        guard let s = SchemeHandler.unb64u(b64), let u = URL(string: s), u.scheme == "http" || u.scheme == "https" else {
+            return respond(t, 400, "text/plain", Data())
+        }
+        let d = session.dataTask(with: URLRequest(url: u))
+        lock.lock(); byData[d.taskIdentifier] = t; dataOf[ObjectIdentifier(t)] = d; lock.unlock()
+        d.resume()
+    }
+    private func pageTask(_ d: URLSessionTask) -> WKURLSchemeTask? { lock.lock(); defer { lock.unlock() }; return byData[d.taskIdentifier] }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let h = response as? HTTPURLResponse
+        let code = h?.statusCode ?? 200
+        let type = h?.value(forHTTPHeaderField: "Content-Type") ?? ""
+        if let t = pageTask(dataTask) {
+            DispatchQueue.main.async {
+                guard self.alive(t) else { return }
+                let r = HTTPURLResponse(url: t.request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                        headerFields: ["Content-Type": "application/octet-stream", "X-Up-Status": String(code), "X-Up-Type": type, "Cache-Control": "no-store"])!
+                t.didReceive(r)
+            }
+        }
+        completionHandler(.allow)
+    }
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let t = pageTask(dataTask) else { return }
+        DispatchQueue.main.async { if self.alive(t) { t.didReceive(data) } }
+    }
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let t = byData.removeValue(forKey: task.taskIdentifier)
+        if let t = t { dataOf.removeValue(forKey: ObjectIdentifier(t)) }
+        lock.unlock()
+        guard let t = t else { return }
+        DispatchQueue.main.async {
+            guard self.alive(t) else { return }
+            if task.response == nil {
+                // never reached the provider: answer like an unreachable host so the engine moves on
+                let r = HTTPURLResponse(url: t.request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                                        headerFields: ["Content-Type": "text/plain", "X-Up-Status": "599", "Cache-Control": "no-store"])!
+                t.didReceive(r)
+            }
+            t.didFinish()
+            self.finish(t)
+        }
+    }
+}

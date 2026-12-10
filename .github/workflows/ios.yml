@@ -1,0 +1,51 @@
+name: shoof-ios
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version
+      - run: brew install xcodegen
+      - run: xcodegen generate && pod install
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -configuration Release -sdk iphoneos -derivedDataPath dd CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build > build.log 2>&1 || { grep -n "error:" build.log | head -80; tail -40 build.log; exit 1; }
+          tail -3 build.log
+      - name: Package unsigned IPA
+        run: |
+          APP=$(find dd/Build/Products -maxdepth 2 -name "Shoof.app" | head -1)
+          mkdir -p Payload && cp -R "$APP" Payload/ && zip -qr Shoof-unsigned.ipa Payload && ls -lh Shoof-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with: { name: Shoof-ipa, path: Shoof-unsigned.ipa, if-no-files-found: error }
+  shots:
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate && pod install
+      - name: Build for simulator
+        run: |
+          xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath sd CODE_SIGNING_ALLOWED=NO ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO build > sim.log 2>&1 || { grep -n "error:" sim.log | head -60; exit 1; }
+      - name: Fake provider
+        run: |
+          cd ci && (node mock.js > ../mock.log 2>&1 &) && sleep 3 && curl -s "http://127.0.0.1:4901/player_api.php?username=tester&password=test123" | head -c 120; echo
+      - name: Run + screenshots
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')][-1])")
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+          APP=$(find sd/Build/Products -name "Shoof.app" | head -1)
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p shots
+          xcrun simctl launch "$UDID" app.shoof.ios -shoofTest 1
+          sleep 10; xcrun simctl io "$UDID" screenshot shots/1start.png
+          sleep 12; xcrun simctl io "$UDID" screenshot shots/2home.png
+          sleep 16; xcrun simctl io "$UDID" screenshot shots/3player.png
+          sleep 10; xcrun simctl io "$UDID" screenshot shots/4player.png
+          xcrun simctl spawn "$UDID" log show --last 5m --predicate 'process == "Shoof"' --style compact 2>/dev/null | grep -iE "shoof:|error|exception|crash" | tail -80 > shots/log.txt || true
+          cp mock.log shots/ || true
+          ls -la shots
+      - uses: actions/upload-artifact@v4
+        with: { name: Shoof-shots, path: shots, if-no-files-found: error }

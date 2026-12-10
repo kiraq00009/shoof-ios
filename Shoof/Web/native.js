@@ -1,0 +1,53 @@
+/* Shoof app glue: runs only inside the Android/TV app, before the site's own scripts.
+   /api/* → native engine (direct to the provider), playback → native player. */
+(function () {
+  if (!window.ShoofNative) return;
+  document.documentElement.classList.add('native');
+  var seq = 0, wait = {};
+  window.__shoofCb = function (id, status, text) {
+    var w = wait[id]; if (!w) return; delete wait[id];
+    var j; try { j = JSON.parse(text); } catch (e) { j = {}; }
+    w({ status: status, ok: status >= 200 && status < 300, json: function () { return Promise.resolve(j); } });
+  };
+  var webFetch = window.fetch;
+  window.fetch = function (path, opt) {
+    if (typeof path === 'string' && path.indexOf('/api/') === 0) {
+      return new Promise(function (res) {
+        var id = ++seq; wait[id] = res;
+        ShoofNative.api(id, path, (opt && opt.method) || 'GET', (opt && opt.body) || '');
+      });
+    }
+    return webFetch.apply(this, arguments);
+  };
+
+  /* hardware back: close what's open, else go back a screen, else leave the app */
+  window.__shoofBack = function () {
+    var m = document.querySelector('.modal'); if (m) { m.remove(); return true; }
+    var h = location.hash || '#/home';
+    // the picker at start-up has nothing behind it (back leaves the app); later, back = home
+    if (h === '#/profiles') { if (window.__shoofPicked) { location.hash = '#/home'; return true; } return false; }
+    if (h !== '#/home' && h !== '#/' && h !== '#/add') { history.back(); return true; }
+    return false;
+  };
+
+  document.addEventListener('DOMContentLoaded', function () {
+    var P = window.ShoofPlayer; if (!P) return;
+    P.open = function (o) {
+      var slim = function (a, f) { return a ? a.map(f) : null; };
+      var opts = {
+        type: o.type, id: o.id, x: o.x || '', title: o.title || '', sub: o.sub || '', startAt: o.startAt || 0,
+        index: o.index || 0, epIndex: o.epIndex || 0,
+        list: o.type === 'live' ? slim(o.list, function (c) { return { id: c.id, n: c.n }; }) : null,
+        episodes: slim(o.episodes, function (e) { return { id: e.id, x: e.x, t: e.t, se: e.se, e: e.e }; })
+      };
+      window.__shoofProgress = function (k, tm, dur) {
+        if (o.episodes) { o.epIndex = k; o.id = o.episodes[k].id; }
+        if (o.onProgress) o.onProgress(tm, dur);
+      };
+      window.__shoofLive = function (k) { if (o.onLive && o.list && o.list[k]) o.onLive(o.list[k]); };
+      if (o.type === 'live' && o.onLive && o.list) o.onLive(o.list[opts.index]);
+      ShoofNative.play(JSON.stringify(opts));
+    };
+    P.isOpen = function () { return false; };
+  });
+})();

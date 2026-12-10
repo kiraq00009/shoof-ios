@@ -1,0 +1,7 @@
+Pods/
+*.xcodeproj/
+*.xcworkspace/
+Podfile.lock
+dd/
+sd/
+_ipa/
