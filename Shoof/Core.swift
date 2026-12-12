@@ -27,11 +27,13 @@ enum L {
         "en": ["acc_none": "Add your subscription to start", "accounts": "Accounts", "add": "Add", "more_eps": "Episodes", "no_net": "Could not load. Pull down to try again.",
                "kids_mode": "Kids mode", "kids_mode_s": "Hides adult sections and limits the daily watching time", "pin_need": "Set a PIN first",
                "all_new": "Newest", "now_on": "Now", "fav_list": "Favourites", "acc_info": "Subscription", "status": "Status", "exp_never": "No end date",
-               "lang_pick": "Choose language", "merged": "Merged library", "sure_rm": "Remove this account?", "lists_upd": "Lists", "tried": "Reason"],
+               "lang_pick": "Choose language", "merged": "Merged library", "sure_rm": "Remove this account?", "lists_upd": "Lists", "tried": "Reason",
+               "rem_app": "I'll remind you at {t}", "rem_denied": "Allow notifications for Shoof in the phone settings", "sort_best": "Best match"],
         "ar": ["acc_none": "ضيف اشتراكك حتى تبدي", "accounts": "الحسابات", "add": "إضافة", "more_eps": "الحلقات", "no_net": "ما انفتح. اسحب لتحت وجرّب مرّة ثانية.",
                "kids_mode": "وضع الأطفال", "kids_mode_s": "يخفي أقسام الكبار ويحدّد وقت المشاهدة باليوم", "pin_need": "عيّن رمز أوّلًا",
                "all_new": "الأحدث", "now_on": "هسّه", "fav_list": "المفضّلة", "acc_info": "الاشتراك", "status": "الحالة", "exp_never": "بلا تاريخ انتهاء",
-               "lang_pick": "اختار اللغة", "merged": "مكتبة مدموجة", "sure_rm": "تشيل هذا الحساب؟", "lists_upd": "القوائم", "tried": "السبب"]
+               "lang_pick": "اختار اللغة", "merged": "مكتبة مدموجة", "sure_rm": "تشيل هذا الحساب؟", "lists_upd": "القوائم", "tried": "السبب",
+               "rem_app": "راح أذكّرك الساعة {t}", "rem_denied": "اسمح بإشعارات شوف من إعدادات الموبايل", "sort_best": "الأنسب"]
     ]
     static var lang: String = {
         if let s = UserDefaults.standard.string(forKey: "lang"), all[s] != nil || s == "en" { return s }

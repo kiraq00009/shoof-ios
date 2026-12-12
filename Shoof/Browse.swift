@@ -430,6 +430,12 @@ final class GuideVC: UITableViewController {
         c.backgroundColor = Theme.s1
         let past = en < now && ((e["ar"] as? NSNumber)?.intValue ?? 0) == 1 && ch.ar > 0
         c.accessoryType = past || (s <= now && now < en) ? .disclosureIndicator : .none
+        if s > now {
+            // a programme still to come: tap to be reminded when it starts
+            let bell = UIImageView(image: UIImage(systemName: Remind.isSet(ch, s * 1000) ? "bell.fill" : "bell"))
+            bell.tintColor = Remind.isSet(ch, s * 1000) ? Theme.acc : Theme.tx3
+            c.accessoryView = bell
+        }
         return c
     }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
@@ -439,6 +445,12 @@ final class GuideVC: UITableViewController {
         let now = Date().timeIntervalSince1970 * 1000
         if s <= now && now < en { Play.live([ch], index: 0) }
         else if en < now && ch.ar > 0 { Play.archive(ch, start: s, end: en, title: e["t"] as? String ?? "") }
+        else if s > now {
+            Remind.toggle(ch, start: s, title: e["t"] as? String ?? ch.n) { [weak self] on in
+                Toast.show(on ? L.t("rem_app", ["t": Remind.timeOf(s)]) : L.t("rem_unset"))
+                self?.tableView.reloadRows(at: [ip], with: .none)
+            }
+        }
     }
 }
 
@@ -451,6 +463,9 @@ final class SearchVC: UIViewController, UISearchBarDelegate, UITableViewDataSour
     private var timer: Timer?
     private var token = 0
     var initial = ""
+    /* order of the film / series results: as found, best rated, newest year */
+    private let sortBar = Chips()
+    private var raw: [(title: String, type: String, items: [Item])] = []
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -461,6 +476,9 @@ final class SearchVC: UIViewController, UISearchBarDelegate, UITableViewDataSour
         table.backgroundColor = Theme.bg; table.separatorColor = Theme.line; table.dataSource = self; table.delegate = self
         table.keyboardDismissMode = .onDrag
         [table, state].forEach { $0.frame = view.bounds; $0.autoresizingMask = [.flexibleWidth, .flexibleHeight]; view.addSubview($0) }
+        sortBar.names = [L.t("sort_best"), "★ " + L.t("s_rating"), L.t("s_year")]
+        sortBar.onPick = { [weak self] _ in self?.draw() }
+        sortBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 46)
         state.empty(L.t("search_hint"))
         if !initial.isEmpty { bar.text = initial; run(initial) }
     }
@@ -473,19 +491,31 @@ final class SearchVC: UIViewController, UISearchBarDelegate, UITableViewDataSour
     private func run(_ s0: String) {
         let s = s0.trimmingCharacters(in: .whitespaces)
         token += 1; let my = token
-        if s.count < 2 { res = []; table.reloadData(); state.empty(L.t("search_hint")); return }
+        if s.count < 2 { raw = []; res = []; table.tableHeaderView = nil; table.reloadData(); state.empty(L.t("search_hint")); return }
         state.loading()
         Api.call("/api/search?q=\(Api.q(s))&lang=" + L.lang) { [weak self] st, j in
             guard let x = self, my == x.token else { return }
-            var R: [(title: String, items: [Item])] = []
+            var R: [(title: String, type: String, items: [Item])] = []
             for (t, k) in [("live", "channels"), ("vod", "movies"), ("series", "series")] {
                 let L0 = ((j[t] as? [[String: Any]]) ?? []).compactMap { Item($0, type: t) }.filter(okItem)
-                if !L0.isEmpty { R.append((L.t(k), Array(L0.prefix(60)))) }
+                if !L0.isEmpty { R.append((L.t(k), t, Array(L0.prefix(60)))) }
             }
-            x.res = R; x.table.reloadData()
+            x.raw = R; x.draw()
             if R.isEmpty { x.state.empty(L.t("no_results", ["q": s])) } else { x.state.hide() }
             if SelfTest.on { NSLog("shoof: TEST search %@ groups=%d", s, R.count) }
         }
+    }
+    private func draw() {
+        res = raw.map { g in
+            guard g.type != "live" else { return (g.title, g.items) }
+            switch sortBar.selected {
+            case 1: return (g.title, g.items.sorted { $0.r > $1.r })
+            case 2: return (g.title, g.items.sorted { (Int($0.y.prefix(4)) ?? 0) > (Int($1.y.prefix(4)) ?? 0) })
+            default: return (g.title, g.items)
+            }
+        }
+        table.tableHeaderView = raw.contains { $0.type != "live" } ? sortBar : nil
+        table.reloadData()
     }
     func numberOfSections(in t: UITableView) -> Int { res.count }
     func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? { res[s].title }
