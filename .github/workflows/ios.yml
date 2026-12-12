@@ -40,8 +40,8 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
           xcrun simctl launch "$UDID" app.shoof.ios -shoofTest 1
-          for i in $(seq -w 1 26); do sleep 7; xcrun simctl io "$UDID" screenshot shots/s$i.png; done
-          xcrun simctl spawn "$UDID" log show --last 8m --predicate 'process == "Shoof"' --style compact 2>/dev/null | grep -iE "shoof:|error|exception|crash" | tail -80 > shots/log.txt || true
+          for i in $(seq -w 1 30); do sleep 8; xcrun simctl io "$UDID" screenshot shots/s$i.png; echo "s$i $(date +%T)" >> shots/times.txt; done
+          xcrun simctl spawn "$UDID" log show --last 12m --predicate 'process == "Shoof"' --style compact 2>/dev/null | grep -iE "shoof:|exception|crash|fatal" | tail -300 > shots/log.txt || true
           cp mock.log shots/ || true
           ls -la shots
       - uses: actions/upload-artifact@v4

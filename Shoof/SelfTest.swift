@@ -26,19 +26,19 @@ enum SelfTest {
     }
     static func run(_ h: WebVC) {
         let at: (Double, @escaping () -> Void) -> Void = { s, f in DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
-        at(12) { h.tabs?.goTab(2); log("tab movies") }
-        at(24) {
+        at(15) { h.tabs?.goTab(2); log("tab movies") }
+        at(40) {
             let nav = h.tabs?.selectedViewController as? UINavigationController
             (nav?.topViewController as? GridVC)?.openFirst()
             log("open first film")
         }
-        at(40) { h.tabs?.goTab(1); log("tab live") }
-        at(44) {
+        at(70) { h.tabs?.goTab(1); log("tab live") }
+        at(72) {
             Api.call("/api/search?q=ch&lang=ar") { st, j in
                 log("search status=\(st) live=\((j["live"] as? [Any])?.count ?? -1) vod=\((j["vod"] as? [Any])?.count ?? -1)")
             }
         }
-        at(50) {
+        at(95) {
             h.tabs?.goTab(3)
             at(3) {
                 let nav = h.tabs?.selectedViewController as? UINavigationController
@@ -46,8 +46,8 @@ enum SelfTest {
                 log("open first series")
             }
         }
-        at(58) { h.tabs?.goTab(4); log("tab settings") }
-        at(64) {
+        at(130) { h.tabs?.goTab(4); log("tab settings") }
+        at(150) {
             log("playing mkv episode 9021 (2 audio eng/ara + subs ara/eng) from 22s")
             let o: [String: Any] = [
                 "type": "ep", "id": "9021", "x": "mkv", "title": "Lighthouse", "sub": "S1 E2", "startAt": 22, "testSub": true, "autoNext": true, "kl": -1,
