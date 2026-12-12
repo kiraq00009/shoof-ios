@@ -32,7 +32,8 @@ final class PlayerTouchTests: XCTestCase {
     func testSwipeDownCloses() throws {
         let app = openPlayer()
         _ = waitHidden(app.buttons["player.close"])
-        app.swipeDown()
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.3)), to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.85))
+        from.press(forDuration: 0.1, thenDragTo: to)
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10), "a swipe down did not close the player")
     }
 }

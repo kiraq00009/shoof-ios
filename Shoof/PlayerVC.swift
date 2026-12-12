@@ -127,7 +127,8 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         viewTap.require(toFail: dbl)
         let ovTap = UITapGestureRecognizer(target: self, action: #selector(tapped)); ovTap.delegate = self; ovTap.cancelsTouchesInView = false
         overlay.addGestureRecognizer(ovTap)       // the dimmed sheet itself: a tap on it hides the buttons again
-        let down = UISwipeGestureRecognizer(target: self, action: #selector(closeTap)); down.direction = .down; down.delegate = self
+        // drag the picture down to close (a pan, not a swipe: it also catches slow drags)
+        let down = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:))); down.delegate = self; down.cancelsTouchesInView = false
         view.addGestureRecognizer(down)
         UIApplication.shared.isIdleTimerDisabled = true
         start(at: live ? 0 : (o["startAt"] as? Double ?? 0))
@@ -863,6 +864,11 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     @objc private func nextNoTap() { nextState = 2; nextBox.isHidden = true }
     private func epReset() { introDone = false; nextState = 0; seekAt = nil; introB.isHidden = true; nextBox.isHidden = true }
 
+    @objc private func dragged(_ g: UIPanGestureRecognizer) {
+        guard g.state == .ended else { return }
+        let d = g.translation(in: view), v = g.velocity(in: view)
+        if d.y > 70 && abs(d.x) < d.y && (d.y > 160 || v.y > 300) { if SelfTest.on { SelfTest.log("ui: drag down closes") }; closeTap() }
+    }
     @objc private func closeTap() {
         report(force: true)
         if kidsLeft >= 0 || watched > 0 { host?.js("window.__shoofKids&&window.__shoofKids(\(Int(watched)),\(kidsOver ? 1 : 0))"); watched = 0 }
