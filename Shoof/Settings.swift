@@ -33,7 +33,7 @@ final class AddAccountVC: UIViewController, UITextFieldDelegate {
             let mark = UIImageView(image: UIImage(systemName: "play.tv.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 44, weight: .bold)))
             mark.tintColor = Theme.acc; mark.contentMode = .center
             let hi = UILabel(); hi.text = L.t("acc_none"); hi.font = Theme.font(20, .heavy); hi.textColor = Theme.tx; hi.textAlignment = .center; hi.numberOfLines = 0
-            stack.addArrangedSubview(mark); stack.addArrangedSubview(hi); stack.setCustomSpacing(26, hi)
+            stack.addArrangedSubview(mark); stack.addArrangedSubview(hi); stack.setCustomSpacing(26, after: hi)
         }
         seg.selectedSegmentIndex = 0
         seg.selectedSegmentTintColor = Theme.acc
