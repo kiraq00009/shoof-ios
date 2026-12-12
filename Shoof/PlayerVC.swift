@@ -78,6 +78,7 @@ final class PlayerVC: UIViewController {
         o = opts; self.host = host
         live = (opts["type"] as? String) == "live"
         super.init(nibName: nil, bundle: nil)
+        if (opts["local"] as? Bool) != true { Dl.shared.hold() }      // one stream: the download waits while watching
         urls = (opts["urls"] as? [[String]]) ?? []
         if live, let L = opts["list"] as? [[String: Any]] { names = L.map { $0["n"] as? String ?? "" }; ids = L.map { "\($0["id"] ?? "")" }; nos = L.map { ($0["no"] as? NSNumber)?.intValue ?? Int("\($0["no"] ?? "")") ?? 0 }; rds = L.map { ($0["rd"] as? NSNumber)?.intValue == 1 }; k = opts["index"] as? Int ?? 0 }
         else if let E = opts["episodes"] as? [[String: Any]] {
@@ -832,6 +833,7 @@ final class PlayerVC: UIViewController {
         sleepT?.invalidate(); osdT?.invalidate()
         mv?.forEach { $0.p.stop() }; mv = nil
         player.stop()
+        if (o["local"] as? Bool) != true { Dl.shared.release() }
         UIApplication.shared.isIdleTimerDisabled = false
         AppDelegate.allowLandscape = false
         let h = host

@@ -58,6 +58,10 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         view.backgroundColor = Theme.bg
         navigationItem.title = Accounts.current.map { Accounts.name($0) } ?? L.t("home")
         navigationItem.rightBarButtonItem = searchButton(self)
+        // «my downloads»: always one tap away on the first screen, the way in without internet
+        let dl = UIBarButtonItem(image: UIImage(systemName: "arrow.down.circle"), primaryAction: UIAction { [weak self] _ in self?.navigationController?.pushViewController(DlVC(), animated: true) })
+        dl.accessibilityLabel = L.t("off_t")
+        navigationItem.leftBarButtonItem = dl
         cv = UICollectionView(frame: view.bounds, collectionViewLayout: layout())
         cv.backgroundColor = Theme.bg; cv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         cv.register(HeroCell.self, forCellWithReuseIdentifier: HeroCell.id)

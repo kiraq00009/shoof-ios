@@ -28,12 +28,16 @@ enum L {
                "kids_mode": "Kids mode", "kids_mode_s": "Hides adult sections and limits the daily watching time", "pin_need": "Set a PIN first",
                "all_new": "Newest", "now_on": "Now", "fav_list": "Favourites", "acc_info": "Subscription", "status": "Status", "exp_never": "No end date",
                "lang_pick": "Choose language", "merged": "Merged library", "sure_rm": "Remove this account?", "lists_upd": "Lists", "tried": "Reason",
-               "rem_app": "I'll remind you at {t}", "rem_denied": "Allow notifications for Shoof in the phone settings", "sort_best": "Best match"],
+               "rem_app": "I'll remind you at {t}", "rem_denied": "Allow notifications for Shoof in the phone settings", "sort_best": "Best match",
+               "dl_none": "Nothing downloaded yet. Open a film and tap «Download», or swipe an episode to the side.", "dl_del": "Delete", "dl_retry": "Try again", "dl_q": "Waiting",
+               "dl_err": "Stopped", "dl_have": "Downloaded"],
         "ar": ["acc_none": "ضيف اشتراكك حتى تبدي", "accounts": "الحسابات", "add": "إضافة", "more_eps": "الحلقات", "no_net": "ما انفتح. اسحب لتحت وجرّب مرّة ثانية.",
                "kids_mode": "وضع الأطفال", "kids_mode_s": "يخفي أقسام الكبار ويحدّد وقت المشاهدة باليوم", "pin_need": "عيّن رمز أوّلًا",
                "all_new": "الأحدث", "now_on": "هسّه", "fav_list": "المفضّلة", "acc_info": "الاشتراك", "status": "الحالة", "exp_never": "بلا تاريخ انتهاء",
                "lang_pick": "اختار اللغة", "merged": "مكتبة مدموجة", "sure_rm": "تشيل هذا الحساب؟", "lists_upd": "القوائم", "tried": "السبب",
-               "rem_app": "راح أذكّرك الساعة {t}", "rem_denied": "اسمح بإشعارات شوف من إعدادات الموبايل", "sort_best": "الأنسب"]
+               "rem_app": "راح أذكّرك الساعة {t}", "rem_denied": "اسمح بإشعارات شوف من إعدادات الموبايل", "sort_best": "الأنسب",
+               "dl_none": "ما نزّلت شي بعد. افتح فلم ودوس «نزّل»، أو اسحب الحلقة على الجنب.", "dl_del": "امسح", "dl_retry": "جرّب مرّة ثانية", "dl_q": "بالانتظار",
+               "dl_err": "وكف", "dl_have": "منزّل"]
     ]
     static var lang: String = {
         if let s = UserDefaults.standard.string(forKey: "lang"), all[s] != nil || s == "en" { return s }

@@ -13,12 +13,14 @@ enum Play {
     private static var ctx: Ctx?
 
     static func movie(_ it: Item, from: Double = 0) {
+        if let e = Dl.shared.done("vod:" + it.id) { local(e, from: from); return }
         ctx = Ctx(type: "vod", single: it)
         go(["type": "vod", "id": it.id, "x": it.x, "title": it.n, "sub": it.y, "startAt": from])
     }
     /// eps: [{id, x, t, se, e, i}] of the whole show, in order
     static func episodes(show: Item, eps: [[String: Any]], index: Int, from: Double) {
         guard index >= 0, index < eps.count else { return }
+        if let d = Dl.shared.done("ep:\(eps[index]["id"] ?? "")") { ctx = Ctx(type: "ep", show: show, eps: [eps[index]]); local(d, from: from, keepCtx: true); return }
         ctx = Ctx(type: "ep", show: show, eps: eps)
         var o: [String: Any] = ["type": "ep", "id": "\(eps[index]["id"] ?? "")", "x": eps[index]["x"] ?? "", "title": show.n, "sub": epLabel(eps[index]),
                                 "startAt": from, "epIndex": index, "episodes": eps.map { e -> [String: Any] in ["id": "\(e["id"] ?? "")", "x": e["x"] ?? "", "t": e["t"] ?? "", "se": e["se"] ?? 0, "e": e["e"] ?? 0] }]
@@ -38,6 +40,29 @@ enum Play {
     static func archive(_ ch: Item, start: Double, end: Double, title: String) {
         ctx = Ctx(type: "catch", single: ch)
         go(["type": "catch", "id": ch.id, "title": ch.n, "sub": title, "ps": Int(start), "pe": Int(end)])
+    }
+    /// a downloaded film / episode: straight to the player, no internet needed
+    static func local(_ e: [String: Any], from f0: Double? = nil, keepCtx: Bool = false) {
+        if Store.kidsLeft() == 0 { kidsWall(); return }
+        let key = e["key"] as? String ?? "", isEp = (e["type"] as? String) == "ep"
+        if !keepCtx {
+            if isEp {
+                let sh = (e["show"] as? [String: Any]).flatMap { Item($0, type: "series") } ?? Item(type: "series", id: "", n: e["n"] as? String ?? "")
+                ctx = Ctx(type: "ep", show: sh, eps: [["id": e["id"] ?? "", "x": e["x"] ?? "", "se": e["se"] ?? 0, "e": e["e"] ?? 0, "t": e["t"] ?? ""]])
+            } else {
+                var it = Item(type: "vod", id: e["id"] as? String ?? "", n: e["n"] as? String ?? "")
+                it.i = e["i"] as? String ?? ""; it.x = "\(e["x"] ?? "")"; it.y = e["sub"] as? String ?? ""
+                ctx = Ctx(type: "vod", single: it)
+            }
+        }
+        let m = isEp ? Store.epMark(key) : Store.progress(key)
+        let from = f0 ?? (m.map { $0.t > 30 && ($0.d <= 0 || $0.t < $0.d - 90) ? $0.t : 0 } ?? 0)
+        var o: [String: Any] = ["type": isEp ? "ep" : "vod", "id": e["id"] ?? "", "x": e["x"] ?? "", "title": e["n"] ?? "", "sub": e["sub"] ?? "",
+                                "startAt": from, "local": true, "autoNext": false, "kl": Store.kidsLeft(),
+                                "urls": [[Dl.shared.fileURL(e).absoluteString]],
+                                "tx": ["intro": L.t("skip_intro"), "next": L.t("next_ep"), "nextIn": L.t("next_in", ["n": "%d"]), "cancel": L.t("cancel"), "over": L.t("kids_over")]]
+        if isEp, let sh = ctx?.show { o["showId"] = sh.id; o["intro"] = Store.intro(sh.id) }
+        Api.host?.openPlayer(o)
     }
     static func epLabel(_ e: [String: Any]) -> String {
         let se = (e["se"] as? NSNumber)?.intValue ?? 0, n = (e["e"] as? NSNumber)?.intValue ?? 0

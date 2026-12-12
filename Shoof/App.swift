@@ -13,6 +13,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         AppDelegate.styleBars()
         UNUserNotificationCenter.current().delegate = RemindDelegate.shared
+        Dl.shared.wake()        // downloads the system carried on while the app was closed
         let w = UIWindow(frame: UIScreen.main.bounds)
         w.backgroundColor = Theme.bg
         w.tintColor = Theme.acc
@@ -51,6 +52,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if #available(iOS 15.0, *) { UITabBar.appearance().scrollEdgeAppearance = tb }
     }
 
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession id: String, completionHandler: @escaping () -> Void) {
+        Dl.shared.backgroundDone = completionHandler
+        Dl.shared.wake()
+    }
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         if UIDevice.current.userInterfaceIdiom == .pad { return .all }
         return AppDelegate.allowLandscape ? .allButUpsideDown : .portrait

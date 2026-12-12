@@ -71,6 +71,7 @@ final class MovieVC: UIViewController {
         scroll.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(scroll)
         stack.axis = .vertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = false; scroll.addSubview(stack)
         head = DetailHead(it)
+        NotificationCenter.default.addObserver(self, selector: #selector(drawButtons), name: Dl.changed, object: nil)
         buttons.axis = .horizontal; buttons.spacing = 10; buttons.distribution = .fill
         body.axis = .vertical; body.spacing = 10
         let pad = UIStackView(arrangedSubviews: [buttons, body]); pad.axis = .vertical; pad.spacing = 18
@@ -118,6 +119,14 @@ final class MovieVC: UIViewController {
         fav.tintColor = Store.isFav(it) ? Theme.acc : Theme.tx
         fav.addAction(UIAction { [weak self] _ in guard let s = self else { return }; Toast.show(L.t(Store.toggleFav(s.it) ? "fav_added" : "fav_removed")); s.drawButtons() }, for: .touchUpInside)
         buttons.addArrangedSubview(fav)
+        let de = Dl.shared.entry("vod:" + it.id), dst = de?["st"] as? String
+        let dlB = pill(resumable ? "" : dst == "done" ? L.t("dl_have") : dst == "q" || dst == "run" ? L.t("dl_q") : L.t("dl_btn"), icon: dst == "done" ? "checkmark.circle.fill" : "arrow.down.circle", filled: false)
+        if dst == "done" { dlB.tintColor = Theme.acc }
+        dlB.addAction(UIAction { [weak self] _ in
+            guard let s = self else { return }
+            if de == nil || dst == "err" { Dl.shared.film(s.it); Toast.show(L.t("off_start")) } else { s.navigationController?.pushViewController(DlVC(), animated: true) }
+        }, for: .touchUpInside)
+        buttons.addArrangedSubview(dlB)
         if !trailer.isEmpty {
             let t = pill("", icon: "film", filled: false)
             t.accessibilityLabel = L.t("trailer")
@@ -194,6 +203,7 @@ final class SeriesVC: UITableViewController {
         sizeHeader()
         drawButtons()
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: .shoofPlayed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: Dl.changed, object: nil)
         state.loading(); tableView.backgroundView = state
         Api.call("/api/series?id=" + Api.q(sh.id)) { [weak self] st, j in
             guard let s = self else { return }
@@ -256,6 +266,12 @@ final class SeriesVC: UITableViewController {
         fav.tintColor = Store.isFav(sh) ? Theme.acc : Theme.tx
         fav.addAction(UIAction { [weak self] _ in guard let s = self else { return }; Toast.show(L.t(Store.toggleFav(s.sh) ? "fav_added" : "fav_removed")); s.drawButtons() }, for: .touchUpInside)
         buttons.addArrangedSubview(fav)
+        if sel < seasons.count {
+            let d = pill("", icon: "arrow.down.circle", filled: false)
+            d.accessibilityLabel = L.t("dl_season")
+            d.addAction(UIAction { [weak self] _ in guard let s = self, s.sel < s.seasons.count else { return }; Dl.shared.season(s.sh, s.seasons[s.sel].eps) }, for: .touchUpInside)
+            buttons.addArrangedSubview(d)
+        }
         buttons.addArrangedSubview(UIView())
     }
 
@@ -273,6 +289,11 @@ final class SeriesVC: UITableViewController {
         let p = m.map { $0.d > 0 ? Float($0.t / $0.d) : 0 } ?? 0
         c.bar.isHidden = p < 0.02; c.bar.progress = p
         c.mark.isHidden = p < 0.93
+        // the episode's copy on the phone: a small mark, swipe the row to download it
+        if let st = Dl.shared.entry("ep:\(e["id"] ?? "")")?["st"] as? String {
+            c.mark.isHidden = false
+            c.mark.image = UIImage(systemName: st == "done" ? "arrow.down.circle.fill" : st == "err" ? "exclamationmark.circle" : "arrow.down.circle")
+        } else { c.mark.image = UIImage(systemName: "checkmark.circle.fill") }
         return c
     }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
@@ -282,6 +303,16 @@ final class SeriesVC: UITableViewController {
         let m = Store.epMark("ep:\(e["id"] ?? "")")
         let from = m.map { $0.t > 30 && ($0.d <= 0 || $0.t < $0.d - 90) ? $0.t : 0 } ?? 0
         Play.episodes(show: sh, eps: flat, index: k, from: from)
+    }
+    override func tableView(_ t: UITableView, leadingSwipeActionsConfigurationForRowAt ip: IndexPath) -> UISwipeActionsConfiguration? {
+        let e = seasons[sel].eps[ip.row]
+        if let d = Dl.shared.entry("ep:\(e["id"] ?? "")"), (d["st"] as? String) != "err" { return nil }
+        let a = UIContextualAction(style: .normal, title: L.t("dl_btn")) { [weak self] _, _, ok in
+            guard let s = self else { ok(false); return }
+            Dl.shared.episode(s.sh, e); Toast.show(L.t("off_start")); ok(true)
+        }
+        a.backgroundColor = Theme.acc; a.image = UIImage(systemName: "arrow.down.circle")
+        return UISwipeActionsConfiguration(actions: [a])
     }
     func playFirst() { if !flat.isEmpty { Play.episodes(show: sh, eps: flat, index: 0, from: 0) } }
 }
