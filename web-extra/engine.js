@@ -1,7 +1,7 @@
 /* Shoof engine for the iPhone app: the same API the web relay answers (/api/*),
    but the phone talks to the user's provider directly. Port of the Android Engine.kt.
    Network and storage come from the host (ShoofEngine.create({ net, store })):
-     net.open(url)  → Promise<{ status, type, body: async iterator of Uint8Array, cancel() }>
+     net.open(url, headers?) → Promise<{ status, type, body: async iterator of Uint8Array, cancel() }>
      store.get(key) → Promise<string|null>,  store.set(key, text) → Promise
    Plain ES2017 so it also runs in Node for testing. */
 (function (root) {
@@ -213,6 +213,7 @@
   function account(host) {
     var net = host.net, store = host.store;
     var kind = '', hosts = [], user = '', pass = '', goodHost = null, ck = '', account = {}, m3u = [];
+    var stk = null, stIdx = {}, ua = '';   // ua: the player name this account shows the provider (empty = the app's own)   // Stalker portal: { origin, mac, token, ep } and every item seen (with its private play command)
     var lists = {}, memo = {}, gen = 0, opened = [];
 
     function forget() {
@@ -220,8 +221,8 @@
       opened.forEach(function (r) { try { r.cancel(); } catch (e) {} }); opened = [];
       lists = {}; memo = {}; goodHost = null;
     }
-    async function open(url) {
-      var r = await net.open(url);
+    async function open(url, h) {
+      var r = await net.open(url, h || (ua ? { 'User-Agent': ua } : undefined));
       opened.push(r);
       return r;
     }
@@ -230,12 +231,20 @@
       if (!/^https?:\/\//i.test(url)) throw new ApiError(400, 'bad_url');
       var r = await open(url);
       try {
-        if (r.status >= 400) { r.cancel(); throw new ApiError(401, 'rejected'); }
+        if (r.status >= 400) {
+          var why = 'rejected';
+          if (r.status === 403 || r.status === 429 || r.status === 503) {
+            try { var d0 = new TextDecoder('utf-8'), tx = ''; for await (var c0 of r.body) { tx += d0.decode(c0, { stream: true }); if (tx.length > 30000) break; } if (WAF.test(tx)) why = 'provider_blocked'; } catch (e) {}
+          }
+          try { r.cancel(); } catch (e) {}
+          throw new ApiError(why === 'provider_blocked' ? 403 : 401, why);
+        }
         var dec = new TextDecoder('utf-8'), out = '';
         for await (var c of r.body) out += dec.decode(c, { stream: true });
         return out + dec.decode();
       } finally { done(r); }
     }
+    var WAF = /you have been blocked|Attention Required! \| Cloudflare|cf-error-details|cf-browser-verification|Just a moment\.\.\.|DDoS protection by|ddos-guard|Sucuri WebSite Firewall|Access Denied - Sucuri|Request unsuccessful\. Incapsula/i;
     async function getJson(url) {
       var t = (await getText(url)).trim();
       if (t.charAt(0) !== '{') return {};
@@ -265,8 +274,14 @@
 
     /* ───────── login ───────── */
     async function login(b) {
-      kind = ''; m3u = [];
+      kind = ''; m3u = []; stk = null; stIdx = {};
+      ua = b.kind === 'stalker' ? '' : str(b.ua).replace(/[\r\n\x00-\x1f]/g, '').trim().slice(0, 200);
       forget();
+      if (b.kind === 'stalker') {
+        var r0 = await stConnect(b.portal, b.mac);
+        forget(); stk = r0.st; kind = 'stalker'; hosts = []; account = r0.account;
+        return { sid: 'native', kind: 'stalker', account: account };
+      }
       if (b.kind === 'm3u') {
         var url = str(b.url).trim(), text;
         try { text = await getText(url); } catch (e) { if (e instanceof ApiError) throw e; throw new ApiError(400, 'unreachable'); }
@@ -283,7 +298,7 @@
       var d = null, ok = '', jsonErr = false;
       for (var k = 0; k < hs.length; k++) {
         try { d = JSON.parse(await getText(apiUrl(hs[k], u, pw))); ok = hs[k]; break; }
-        catch (e) { jsonErr = e instanceof SyntaxError; }
+        catch (e) { if (e && e.code === 'provider_blocked') throw e; jsonErr = e instanceof SyntaxError; }
       }
       if (!d) throw jsonErr ? new ApiError(401, 'rejected') : new ApiError(502, 'unreachable');
       var ui = d.user_info; if (!ui || typeof ui !== 'object') throw new ApiError(401, 'rejected');
@@ -296,7 +311,7 @@
       kind = 'xtream';
       var exp = int(ui.exp_date);
       account = {
-        status: st || 'Active', exp: exp ? exp * 1000 : null, max: int(ui.max_connections), active: int(ui.active_cons),
+        status: st || 'Active', exp: exp ? exp * 1000 : null, created: int(ui.created_at) ? int(ui.created_at) * 1000 : null, max: int(ui.max_connections), active: int(ui.active_cons),
         trial: str(ui.is_trial) === '1', formats: Array.isArray(ui.allowed_output_formats) ? ui.allowed_output_formats : [],
         tz: (d.server_info && str(d.server_info.timezone)) || ''
       };
@@ -312,7 +327,7 @@
         id: id, n: n, i: httpUrl(type === 'series' ? o.cover : o.stream_icon), c: str(o.category_id),
         x: type === 'vod' ? (str(o.container_extension) || 'mp4') : '', r: num(o.rating),
         a: type === 'vod' ? int(o.added) : type === 'series' ? int(o.last_modified) : 0,
-        y: y, no: int(o.num), ar: int(o.tv_archive) > 0 ? 1 : 0
+        y: y, no: int(o.num), ar: int(o.tv_archive) > 0 ? 1 : 0, ad: int(o.tv_archive_duration), rd: o.stream_type === 'radio_streams' || o.stream_type === 'radio' ? 1 : 0
       };
     }
     async function fetchItems(url, type) {
@@ -329,11 +344,11 @@
         var t = await store.get(key); if (!t) return null;
         var o = JSON.parse(t);
         if (Date.now() - o.at >= LIST_DISK_MAX) return null;
-        return { at: o.at, v: o.v.map(function (a) { return { id: a[0], n: a[1], i: a[2], c: a[3], x: a[4], r: a[5], a: a[6], y: a[7], no: a[8], ar: a[9] }; }) };
+        return { at: o.at, v: o.v.map(function (a) { return { id: a[0], n: a[1], i: a[2], c: a[3], x: a[4], r: a[5], a: a[6], y: a[7], no: a[8], ar: a[9], rd: a[10] || 0 }; }) };
       } catch (e) { return null; }
     }
     function writeCache(key, at, L) {
-      try { return store.set(key, JSON.stringify({ at: at, v: L.map(function (x) { return [x.id, x.n, x.i, x.c, x.x, x.r, x.a, x.y, x.no, x.ar]; }) })); } catch (e) {}
+      try { return store.set(key, JSON.stringify({ at: at, v: L.map(function (x) { return [x.id, x.n, x.i, x.c, x.x, x.r, x.a, x.y, x.no, x.ar, x.rd || 0]; }) })); } catch (e) {}
     }
     async function entry(type) {
       var e = lists[type];
@@ -360,12 +375,14 @@
     }
     async function getList(type) {
       if (kind === 'm3u') return m3u.filter(function (x) { return x.k === type; });
+      if (kind === 'stalker') return stList(type);
       var e = await entry(type);
       if (e.v) return e.v;
       try { return await fetchFull(type, e); } catch (x) { throw new ApiError(502, 'upstream'); }
     }
     async function getCatList(type, cat) {
       if (kind === 'm3u') return m3u.filter(function (x) { return x.k === type && x.c === cat; });
+      if (kind === 'stalker') return type === 'live' ? (await stList('live')).filter(function (x) { return x.c === cat; }) : type === 'vod' ? stCat(cat) : [];
       var e = await entry(type);
       if (e.v) return e.v.filter(function (x) { return x.c === cat; });
       fetchFull(type, e).catch(function () {});
@@ -379,6 +396,7 @@
     }
     async function getNewest(type) {
       if (kind === 'm3u') return { L: await getList(type), partial: false };
+      if (kind === 'stalker') return { L: (await getList(type)).slice().sort(byAdded), partial: false };
       var e = await entry(type);
       if (!e.v) {
         var finished = await timeout(fetchFull(type, e), 2500);
@@ -399,6 +417,7 @@
     function byAdded(a, b) { return b.a - a.a; }
 
     async function cats(type) {
+      if (kind === 'stalker') return type === 'series' ? [] : memoize('SC' + type, 10 * 60 * 1000, function () { return stCats(type); });
       if (kind === 'm3u') {
         var seen = [];
         m3u.forEach(function (x) { if (x.k === type && seen.indexOf(x.c) < 0) seen.push(x.c); });
@@ -416,8 +435,9 @@
     function img(u) { return u ? '/img/' + b64u(u) : ''; }
     function pub(x, type) {
       var o = { id: x.id, n: x.n, i: img(x.i), c: x.c };
+      if (x.rd) o.rd = 1;
       if (kind === 'm3u') return o;
-      if (type === 'live') { o.no = x.no; o.ar = x.ar; }
+      if (type === 'live') { o.no = x.no; o.ar = x.ar; o.ad = x.ad || 0; }
       else if (type === 'vod') { o.x = x.x; o.r = x.r; o.a = x.a; o.y = Y(x); }
       else { o.r = x.r; o.a = x.a; o.y = Y(x); }
       return o;
@@ -488,16 +508,22 @@
       } finally { done(r); }
     }
     async function doctor() {
+      if (kind === 'stalker') {
+        var o2 = { kind: 'stalker', checks: {}, account: account }, t1 = Date.now();
+        try { var LL = await stList('live'); o2.checks.server = { ok: true, ms: Date.now() - t1 }; o2.checks.content = { live: LL.length, vodCats: (await cats('vod')).length }; }
+        catch (e) { o2.checks.server = { ok: false }; }
+        return o2;
+      }
       var out = { kind: kind, checks: {} };
       if (kind === 'xtream') {
         var t0 = Date.now();
         try {
           var d = JSON.parse(await getText(api())), ui = (d && d.user_info) || {};
-          var acc = { status: str(ui.status), exp: int(ui.exp_date) ? int(ui.exp_date) * 1000 : null, max: int(ui.max_connections), active: int(ui.active_cons), trial: str(ui.is_trial) === '1',
+          var acc = { status: str(ui.status), exp: int(ui.exp_date) ? int(ui.exp_date) * 1000 : null, created: int(ui.created_at) ? int(ui.created_at) * 1000 : null, max: int(ui.max_connections), active: int(ui.active_cons), trial: str(ui.is_trial) === '1',
             formats: Array.isArray(ui.allowed_output_formats) ? ui.allowed_output_formats : [] };
           Object.keys(acc).forEach(function (k) { account[k] = acc[k]; }); out.account = acc;
           out.checks.server = { ok: true, ms: Date.now() - t0 };
-        } catch (e) { out.checks.server = { ok: false }; return out; }
+        } catch (e) { out.checks.server = { ok: false, why: e && e.code === 'provider_blocked' ? 'waf' : '' }; return out; }
       }
       var sample = {};
       var spread = function (L) { return L.length ? [L[0], L[Math.floor(L.length / 3)], L[Math.floor(L.length * 2 / 3)]].filter(function (x, i, A) { return A.indexOf(x) === i; }) : []; };
@@ -531,6 +557,10 @@
     /* ───────── details ───────── */
     function arr0(o, k) { var v = o[k]; if (Array.isArray(v)) return httpUrl(v[0]); return httpUrl(v); }
     async function vod(id) {
+      if (kind === 'stalker') {
+        var x = await stFind('vod', id); if (!x) throw new ApiError(404, 'not_found');
+        return { id: x.id, n: x.n, x: 'mp4', plot: x.d, genre: x.g, cast: x.cast, director: x.dir, year: x.y, dur: '', r: x.r, poster: img(x.i), back: '', trailer: '' };
+      }
       if (kind !== 'xtream') throw new ApiError(404, 'not_found');
       var d = await memoize('V' + id, 10 * 60 * 1000, function () { return getJson(api('get_vod_info', { vod_id: id })); });
       var i = d.info && typeof d.info === 'object' && !Array.isArray(d.info) ? d.info : {}, m = d.movie_data || {};
@@ -561,18 +591,28 @@
         year: (str(i.releaseDate) || str(i.release_date)).slice(0, 4), poster: img(httpUrl(i.cover)), back: img(arr0(i, 'backdrop_path')), seasons: seasons
       };
     }
-    async function epg(id) {
+    async function epg(id, past) {
+      if (kind === 'stalker') return { items: await memoize('E' + id, 5 * 60 * 1000, function () { return stEpg(id).catch(function () { return []; }); }) };
       if (kind !== 'xtream') return { items: [] };
-      var d = await memoize('E' + id, 5 * 60 * 1000, function () { return getJson(api('get_short_epg', { stream_id: id, limit: '6' })); });
-      var L = Array.isArray(d.epg_listings) ? d.epg_listings : [];
-      return { items: L.map(function (e) {
+      var d = await memoize((past ? 'EP' : 'E') + id, 5 * 60 * 1000, function () { return getJson(past ? api('get_simple_data_table', { stream_id: id }) : api('get_short_epg', { stream_id: id, limit: '6' })); });
+      var L = Array.isArray(d.epg_listings) ? d.epg_listings : [], now = Date.now();
+      var out = L.map(function (e) {
         var s = int(e.start_timestamp) * 1000, en = int(e.stop_timestamp) * 1000;
-        return s > 0 && en > 0 ? { t: b64dec(str(e.title)), d: b64dec(str(e.description)), s: s, e: en } : null;
-      }).filter(Boolean) };
+        return s > 0 && en > 0 ? { t: b64dec(str(e.title)), d: b64dec(str(e.description)), s: s, e: en, ar: str(e.has_archive) === '1' ? 1 : 0 } : null;
+      }).filter(Boolean).sort(function (a, b) { return a.s - b.s; });
+      return { items: past ? out.filter(function (e) { return e.e > now - 7 * 864e5 && e.s < now + 864e5; }) : out };
+    }
+    /* catch-up: the start is written in the provider's own clock */
+    function tzStamp(ms, tz) {
+      var parts, o = { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false };
+      try { o.timeZone = tz || 'UTC'; parts = new Intl.DateTimeFormat('en-CA', o).formatToParts(new Date(ms)); }
+      catch (e) { o.timeZone = 'UTC'; parts = new Intl.DateTimeFormat('en-CA', o).formatToParts(new Date(ms)); }
+      var g = function (k) { for (var i = 0; i < parts.length; i++) if (parts[i].type === k) return parts[i].value; return '00'; };
+      return g('year') + '-' + g('month') + '-' + g('day') + ':' + (g('hour') === '24' ? '00' : g('hour')) + '-' + g('minute');
     }
 
     /* ───────── play: direct provider URLs, preferred address first ───────── */
-    function play(t, id, x0) {
+    function play(t, id, x0, q) {
       var urls, hls, live = t === 'live';
       if (kind === 'm3u') {
         var it = m3u[int(id)]; if (!it || String(int(id)) !== String(id)) throw new ApiError(404, 'not_found');
@@ -584,13 +624,19 @@
           kp = 'live'; ext = !f.length || f.indexOf('m3u8') >= 0 ? 'm3u8' : 'ts';
         } else if (t === 'vod') { kp = 'movie'; ext = safe; }
         else if (t === 'ep') { kp = 'series'; ext = safe; }
+        else if (t === 'catch') {
+          var st = Number(q && q.s), en = Math.min(Number(q && q.e), Date.now());
+          if (!(st > 0) || !(en > st)) throw new ApiError(400, 'type');
+          var mins = Math.max(1, Math.min(600, Math.round((en - st) / 60000)));
+          kp = 'timeshift'; ext = 'ts'; id = mins + '/' + tzStamp(st, account.tz) + '/' + enc(id);
+        }
         else throw new ApiError(400, 'type');
         var ordered = goodHost ? [goodHost].concat(hosts.filter(function (h) { return h !== goodHost; })) : hosts;
-        urls = ordered.map(function (h) { return h + '/' + kp + '/' + enc(user) + '/' + enc(pass) + '/' + enc(id) + '.' + ext; });
+        urls = ordered.map(function (h) { return h + '/' + kp + '/' + enc(user) + '/' + enc(pass) + '/' + (kp === 'timeshift' ? id : enc(id)) + '.' + ext; });
         hls = ext === 'm3u8';
       }
       var m = /\.([a-z0-9]{2,5})(\?|$)/i.exec(urls[0]);
-      return { url: urls[0], alts: urls, hls: hls, live: live, ext: m ? m[1].toLowerCase() : '' };
+      return { url: urls[0], alts: urls, hls: hls, live: live, ext: m ? m[1].toLowerCase() : '', ua: ua };
     }
     function streamWorked(url) {
       if (hosts.length < 2) return;
@@ -605,18 +651,148 @@
         var l = lines[k].trim(); if (!l) continue;
         if (l.indexOf('#EXTINF') === 0) {
           var comma = l.lastIndexOf(','); n = comma >= 0 ? l.slice(comma + 1).trim() : '';
-          logo = attr(l, 'tvg-logo'); g = attr(l, 'group-title') || '—'; have = true;
+          logo = attr(l, 'tvg-logo'); g = attr(l, 'group-title') || '—'; have = true; var rdio = /^true$/i.test(attr(l, 'radio'));
         } else if (l.charAt(0) !== '#' && have) {
           have = false;
           if (!n || SEP.test(n)) continue;
-          var kk = /\/movie\//i.test(l) ? 'vod' : /\/series\//i.test(l) ? 'series' : /\.(mp4|mkv|avi|mov|webm)(\?|$)/i.test(l) ? 'vod' : 'live';
-          out.push({ id: String(out.length), n: n, i: httpUrl(logo), c: g, k: kk, u: l, x: '', r: 0, a: 0, y: '', no: 0, ar: 0 });
+          var kk = rdio ? 'live' : /\/movie\//i.test(l) ? 'vod' : /\/series\//i.test(l) ? 'series' : /\.(mp4|mkv|avi|mov|webm)(\?|$)/i.test(l) ? 'vod' : 'live';
+          out.push({ id: String(out.length), n: n, i: httpUrl(logo), c: g, k: kk, u: l, x: '', r: 0, a: 0, y: '', no: 0, ar: 0, rd: rdio ? 1 : 0 });
           if (out.length >= 200000) break;
         }
       }
       return out;
     }
 
+    /* ───────── Stalker / Ministra portals (MAC accounts): same calls as lib/stalker.js on the web relay ───────── */
+    var BOX_UA = 'Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3';
+    function stBases(input) {
+      var x = str(input).trim(); if (!x) throw new ApiError(400, 'bad_url');
+      if (!/^https?:\/\//i.test(x)) x = 'http://' + x;
+      var u; try { u = new URL(x); } catch (e) { throw new ApiError(400, 'bad_url'); }
+      var path = u.pathname.replace(/\/(index\.html?|portal\.php|load\.php)$/i, '').replace(/\/c\/?$/i, '').replace(/\/server$/i, '').replace(/\/+$/, '');
+      var rootU = u.protocol + '//' + u.host + path, out = [];
+      var add = function (s) { if (out.indexOf(s) < 0) out.push(s); };
+      if (/stalker_portal$/i.test(path)) add(rootU + '/server/load.php');
+      add(rootU + '/portal.php'); add(rootU + '/stalker_portal/server/load.php'); add(rootU + '/server/load.php');
+      return { origin: rootU, eps: out };
+    }
+    function stHeaders(st, auth) {
+      var h = { 'User-Agent': BOX_UA, 'X-User-Agent': 'Model: MAG250; Link: WiFi', 'Cookie': 'mac=' + enc(st.mac) + '; stb_lang=en; timezone=UTC', 'Referer': st.origin + '/c/' };
+      if (auth && st.token) h.Authorization = 'Bearer ' + st.token;
+      return h;
+    }
+    async function stRaw(st, type, action, params, auth) {
+      var s = st.ep + '?type=' + type + '&action=' + action + '&JsHttpRequest=1-xml';
+      if (params) Object.keys(params).forEach(function (k) { if (params[k] !== '' && params[k] != null) s += '&' + k + '=' + enc(params[k]); });
+      var r = await open(s, stHeaders(st, auth)), out = '';
+      try {
+        if (r.status >= 400) { r.cancel(); throw new ApiError(502, 'unreachable'); }
+        var dec = new TextDecoder('utf-8');
+        for await (var c of r.body) out += dec.decode(c, { stream: true });
+        out += dec.decode();
+      } finally { done(r); }
+      if (/authorization failed/i.test(out.slice(0, 200))) throw new ApiError(401, 'stk_rejected');
+      var j; try { j = JSON.parse(out); } catch (e) { throw new ApiError(502, 'unreachable'); }
+      return j && j.js !== undefined ? j.js : j;
+    }
+    async function stHandshake(st) {
+      var js = await stRaw(st, 'stb', 'handshake', { token: '', prehash: '' }, false);
+      if (!js || !js.token) throw new ApiError(401, 'stk_rejected');
+      st.token = js.token;
+      try { await stRaw(st, 'stb', 'get_profile', { hd: 1, stb_type: 'MAG250', ver: 'ImageDescription: 0.2.18-r23-250; PORTAL version: 5.6.1', num_banks: 2, image_version: 218, hw_version: '1.7-BD-00' }, true); }
+      catch (e) { if (e.code === 'stk_rejected') throw e; }
+    }
+    async function stConnect(portal, mac0) {
+      var mac = str(mac0).trim().toUpperCase().replace(/-/g, ':');
+      if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) throw new ApiError(400, 'bad_mac');
+      var b = stBases(portal), st = { origin: b.origin, mac: mac, token: '', ep: '' }, last = null;
+      for (var k = 0; k < b.eps.length; k++) {
+        st.ep = b.eps[k];
+        try { await stHandshake(st); break; } catch (e) { if (!last || last.code !== 'stk_rejected') last = e; st.ep = ''; }
+      }
+      if (!st.ep) throw last instanceof ApiError ? last : new ApiError(502, 'unreachable');
+      var info = null; try { info = await stRaw(st, 'account_info', 'get_main_info', {}, true); } catch (e) {}
+      var end = info && str(info.end_date), exp = end && !isNaN(Date.parse(end.replace(' ', 'T'))) ? Date.parse(end.replace(' ', 'T')) : null;
+      return { st: st, account: { status: 'Active', exp: exp, max: 1, active: 0, trial: false, formats: [], tz: '' } };
+    }
+    async function stCall(type, action, params) {
+      try { return await stRaw(stk, type, action, params, true); }
+      catch (e) { if (e.code !== 'stk_rejected') throw e; await stHandshake(stk); return stRaw(stk, type, action, params, true); }
+    }
+    function stImg(u) { u = str(u).trim(); if (!u) return ''; if (/^https?:\/\//i.test(u)) return httpUrl(u); return httpUrl(stk.origin.replace(/\/stalker_portal$/i, '') + (u.charAt(0) === '/' ? '' : '/') + u); }
+    function stArr(v) { return Array.isArray(v) ? v : []; }
+    async function stCats(type) {
+      var js = await stCall(type === 'live' ? 'itv' : 'vod', type === 'live' ? 'get_genres' : 'get_categories');
+      return stArr(js).filter(function (g) { return g && str(g.id) !== '*'; }).map(function (g) { return { id: str(g.id), name: str(g.title || g.name) }; });
+    }
+    function stList(type) {
+      if (type === 'series') return Promise.resolve([]);
+      if (type === 'live') return memoize('SL', 10 * 60 * 1000, async function () {
+        var js = await stCall('itv', 'get_all_channels');
+        return stArr(js && js.data).map(function (c) {
+          var x = { id: str(c.id), n: str(c.name), i: stImg(c.logo), c: str(c.tv_genre_id), x: '', r: 0, a: 0, y: '', no: int(c.number), ar: 0, cmd: str(c.cmd) };
+          stIdx['live:' + x.id] = x; return x;
+        }).filter(function (x) { return x.id && x.n; });
+      });
+      return memoize('SVall', 10 * 60 * 1000, async function () {
+        var cs = await cats('vod'), out = [];
+        for (var k = 0; k < cs.length && k < 8; k++) { if (ADULT.test(cs[k].name)) continue; try { out = out.concat(await stCat(cs[k].id)); } catch (e) {} }
+        return out;
+      });
+    }
+    function stCat(cat) {
+      return memoize('SV' + cat, 10 * 60 * 1000, async function () {
+        var out = [];
+        for (var p = 1; p <= 10; p++) {
+          var js = await stCall('vod', 'get_ordered_list', { category: cat, genre: '*', p: p, sortby: 'added', fav: 0 }), d = stArr(js && js.data);
+          d.forEach(function (v) {
+            if (int(v.is_series)) return;
+            var x = { id: str(cat) + '_' + str(v.id), n: str(v.name || v.o_name), i: stImg(v.screenshot_uri || v.cover_big), c: str(cat), x: 'mp4', r: num(v.rating_imdb || v.rating_kinopoisk), a: Date.parse(str(v.added).replace(' ', 'T')) || 0,
+              y: str(v.year).slice(0, 4), no: 0, ar: 0, cmd: str(v.cmd), d: str(v.description), g: str(v.genres_str), dir: str(v.director), cast: str(v.actors) };
+            if (x.id && x.n) { stIdx['vod:' + x.id] = x; out.push(x); }
+          });
+          var total = int(js && js.total_items), per = int(js && js.max_page_items) || d.length || 14;
+          if (!d.length || p * per >= total) break;
+        }
+        return out;
+      });
+    }
+    async function stEpg(id) {
+      var js = await stCall('itv', 'get_short_epg', { ch_id: id, size: 8 });
+      return stArr(js).map(function (e) { return { t: str(e.name), d: str(e.descr), s: int(e.start_timestamp) * 1000, e: int(e.stop_timestamp) * 1000 }; }).filter(function (e) { return e.s && e.e; });
+    }
+    async function stFind(t, id) {
+      var x = stIdx[t + ':' + id]; if (x) return x;
+      if (t === 'live') { await stList('live').catch(function () { return []; }); return stIdx['live:' + id]; }
+      var cat = String(id).split('_')[0];
+      if (cat && cat !== String(id)) { await stCat(cat).catch(function () { return []; }); return stIdx['vod:' + id]; }
+      return null;
+    }
+    async function stPlay(t, id) {
+      if (t !== 'live' && t !== 'vod') throw new ApiError(400, 'type');
+      var it = await stFind(t, id); if (!it || !it.cmd) throw new ApiError(404, 'not_found');
+      var js = await stCall(t === 'live' ? 'itv' : 'vod', 'create_link', { cmd: it.cmd, series: '', forced_storage: 'undefined', disable_ad: 0, download: 0 });
+      var u = str(js && js.cmd).trim().replace(/^(ffmpeg|ffrt\d?|auto)\s+/i, '');
+      if (!httpUrl(u)) throw new ApiError(502, 'upstream');
+      var m = /\.([a-z0-9]{2,5})(\?|$)/i.exec(u);
+      return { url: u, alts: [u], hls: /\.m3u8(\?|$)/i.test(u), live: t === 'live', ext: m ? m[1].toLowerCase() : '', lazy: true };
+    }
+
+    var refAt = 0;
+    async function refresh(go) {
+      var T = ['live', 'vod', 'series'];
+      function at() { var a = 0; T.forEach(function (ty) { var e = lists[ty]; if (e && e.at > a) a = e.at; }); return a; }
+      if (!go) return { at: at(), kind: kind };
+      if (kind === 'm3u') return { relogin: true };
+      if (refAt && Date.now() - refAt < 60000) return { ok: true, at: at(), soon: true };
+      refAt = Date.now();
+      for (var k in memo) if (/^(C|K|SC|SL|SV)/.test(k)) delete memo[k];
+      if (kind === 'stalker') return { ok: true, at: Date.now() };
+      var r = await Promise.all(T.map(function (ty) {
+        return entry(ty).then(function (e) { var old = e.at; e.at = 0; return fetchFull(ty, e).then(function () { return 1; }, function () { if (!e.at) e.at = old; return 0; }); }, function () { return 0; });
+      }));
+      return { ok: r.some(Boolean), at: at() };
+    }
     /* ───────── entry point ───────── */
     async function route(p, method, b, q) {
       if (p === '/api/login') return login(b);
@@ -624,6 +800,7 @@
       var t = q.type || '';
       switch (p) {
         case '/api/logout': kind = ''; return { ok: true };
+        case '/api/refresh': return refresh(q.go === '1');
         case '/api/cats': checkType(t); return { items: await cats(t) };
         case '/api/items': return items(t, q.cat || '', int(q.off), Math.min(300, Math.max(1, int(q.lim) || 120)), q);
         case '/api/search': return search(q.q || '', q.lang || '');
@@ -632,7 +809,7 @@
         case '/api/doctor': return doctor();
         case '/api/vod': return vod(q.id || '');
         case '/api/series': return series(q.id || '');
-        case '/api/epg': return epg(q.id || '');
+        case '/api/epg': return epg(q.id || '', q.past === '1');
         case '/api/chno': {   // a channel by its number, from any category (the player's number pad)
           var n = int(q.n); if (kind === 'm3u' || !(n > 0)) throw new ApiError(404, 'not_found');
           var LL = await getList('live'), ch = null;
@@ -640,7 +817,7 @@
           if (!ch) throw new ApiError(404, 'not_found');
           return { id: ch.id, cat: ch.c, n: ch.n, i: ch.i };
         }
-        case '/api/play': return play(t, q.id || '', q.x || '');
+        case '/api/play': return kind === 'stalker' ? stPlay(t, q.id || '') : play(t, q.id || '', q.x || '', q);
         default: throw new ApiError(404, 'not_found');
       }
     }
@@ -658,8 +835,9 @@
     var sessions = {}, n = 0, MAX_ACCTS = 6;
     function newSid(o) { var sid = 'n' + (++n) + '-' + Date.now().toString(36); o.seen = Date.now(); sessions[sid] = o; return sid; }
     function credKey(b) {
-      if (b.kind === 'm3u') return 'm3u\n' + str(b.url).trim();
-      return 'x\n' + [b.host].concat(b.alts || []).map(function (h) { return str(h).trim().toLowerCase(); }).join(' ') + '\n' + str(b.user).trim() + '\n' + str(b.pass);
+      if (b.kind === 'm3u') return 'm3u\n' + str(b.url).trim() + '\n' + str(b.ua).trim();
+      if (b.kind === 'stalker') return 'stk\n' + str(b.portal).trim().toLowerCase() + '\n' + str(b.mac).trim().toUpperCase();
+      return 'x\n' + [b.host].concat(b.alts || []).map(function (h) { return str(h).trim().toLowerCase(); }).join(' ') + '\n' + str(b.user).trim() + '\n' + str(b.pass) + '\n' + str(b.ua).trim();
     }
     function trim() {   // keep the newest few accounts in memory; a forgotten one just logs in again (401 no_session)
       var acc = Object.keys(sessions).filter(function (k) { return sessions[k].t === 'a'; }).sort(function (a, b) { return sessions[b].seen - sessions[a].seen; });
@@ -719,6 +897,10 @@
       var fwd = function (k, path, extra) { var q2 = {}; for (var f in q) q2[f] = q[f]; for (var g in extra) q2[g] = extra[g]; return E[k].route(path, 'GET', {}, q2); };
 
       if (p === '/api/logout') { return { ok: true }; }
+      if (p === '/api/refresh') {
+        var rr = await Promise.all(E.map(function (e) { return e.route('/api/refresh', 'GET', {}, q).catch(function () { return {}; }); }));
+        return { ok: rr.some(function (r) { return r.ok; }), relogin: rr.some(function (r) { return r.relogin; }), soon: rr.some(function (r) { return r.soon; }), at: Math.max.apply(null, [0].concat(rr.map(function (r) { return r.at || 0; }))) };
+      }
       if (p === '/api/cats') {
         checkType(t);
         var all = await Promise.all(E.map(function (e) { return e.cats(t).catch(function () { return []; }); }));

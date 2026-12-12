@@ -11,11 +11,13 @@ const USER = 'tester', PASS = 'test123';
 const now = () => Math.floor(Date.now() / 1000);
 const pic = i => BASE + '/img/p' + (i % 12) + '.jpg', back = i => BASE + '/img/b' + (i % 12) + '.jpg';
 
-const liveCats = [['1', 'News'], ['2', 'Sports'], ['3', 'Kids'], ['4', 'Documentary'], ['5', 'Music'], ['6', 'Adult +18']];
+const liveCats = [['1', 'News'], ['2', 'Sports'], ['3', 'Kids'], ['4', 'Documentary'], ['5', 'Music'], ['6', 'Adult +18'], ['7', 'Radio']];
 const chNames = ['Demo News 24', 'World Report', 'Metro Live', 'Sport Arena 1', 'Sport Arena 2', 'Goal TV', 'Racing HD', 'Kids Planet', 'Toon Box',
     'Nature Lens', 'Deep Ocean', 'History Hub', 'Music Wave', 'Retro Hits', 'Arabic Beats', 'Space Channel', 'Weather Now', 'Court Side', 'Multi Audio Demo', 'Late Night'];
 const live = chNames.map((n, i) => ({ num: i + 1, name: n, stream_type: 'live', stream_id: 100 + i, stream_icon: '',
-    category_id: String([1, 1, 1, 2, 2, 2, 2, 3, 3, 4, 4, 4, 5, 5, 5, 4, 1, 2, 4, 6][i]), tv_archive: i % 4 === 0 ? 1 : 0, epg_channel_id: 'ch' + i }));
+    category_id: String([1, 1, 1, 2, 2, 2, 2, 3, 3, 4, 4, 4, 5, 5, 5, 4, 1, 2, 4, 6][i]), tv_archive: i % 4 === 0 ? 1 : 0, tv_archive_duration: i % 4 === 0 ? 3 : 0, epg_channel_id: 'ch' + i }));
+live.push({ num: 21, name: 'Radio Wave FM', stream_type: 'radio_streams', stream_id: 120, stream_icon: '', category_id: '7', tv_archive: 0, tv_archive_duration: 0, epg_channel_id: '' },
+    { num: 22, name: 'Desert Talk Radio', stream_type: 'radio_streams', stream_id: 121, stream_icon: '', category_id: '7', tv_archive: 0, tv_archive_duration: 0, epg_channel_id: '' });
 
 const vodCats = [['10', 'New Releases'], ['11', 'Drama'], ['12', 'Action'], ['13', 'Comedy'], ['14', 'Arabic Films'], ['15', 'Family']];
 const vodNames = ['Northern Lights', 'Quiet Harbor', 'The Last Signal', 'Paper Moons', 'Desert Road', 'Glass City', 'Red Thread', 'Night Shift',
@@ -48,6 +50,14 @@ function vodInfo(id) {
         genre: ['Drama', 'Action', 'Comedy', 'Thriller'][i % 4], cast: 'First Actor, Second Actor', director: 'Some Director', releasedate: String(2010 + i % 15) + '-05-01',
         duration: '01:' + (30 + i % 29) + ':00', rating: v.rating }, movie_data: { stream_id: v.stream_id, name: v.name, container_extension: v.container_extension } };
 }
+function epgDay(id) {
+    const t0 = Math.floor(Date.now() / 3600000) * 3600, arch = (Number(id) - 100) % 4 === 0;
+    const titles = ['Morning Edition', 'Live Coverage', 'The Debate', 'Highlights', 'Late Show', 'Documentary Hour'];
+    const out = [];
+    for (let k = -8; k < 4; k++) out.push({ title: Buffer.from(titles[((Number(id) + k) % 6 + 6) % 6]).toString('base64'), description: Buffer.from('Program description.').toString('base64'),
+        start_timestamp: String(t0 + k * 3600), stop_timestamp: String(t0 + (k + 1) * 3600), has_archive: arch && k < 0 ? 1 : 0 });
+    return { epg_listings: out };
+}
 function epg(id) {
     const t0 = Math.floor(Date.now() / 3600000) * 3600;
     const titles = ['Morning Edition', 'Live Coverage', 'The Debate', 'Highlights', 'Late Show', 'Documentary Hour'];
@@ -78,6 +88,27 @@ const cat = c => c.map(([id, n]) => ({ category_id: id, category_name: n, parent
 http.createServer((req, res) => {
     const u = new URL(req.url, BASE), p = u.pathname, q = k => u.searchParams.get(k);
     const J = o => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (/ShoofTestUA/.test(req.headers['user-agent'] || '')) console.log('custom user agent seen: ' + p);
+    /* a Stalker / Ministra portal: box MAC 00:1A:79:00:00:01, at /stalker_portal/server/load.php */
+    if (p === '/stalker_portal/server/load.php') {
+        const t = q('type'), a = q('action'), ck = req.headers.cookie || '';
+        if (!/mac=00%3A1A%3A79%3A00%3A00%3A01/i.test(ck)) { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('Authorization failed.'); }
+        if (t === 'stb' && a === 'handshake') return J({ js: { token: 'STK' + Math.floor(Date.now() / 600000) } });
+        if ((req.headers.authorization || '') !== 'Bearer STK' + Math.floor(Date.now() / 600000)) { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('Authorization failed.'); }
+        if (t === 'stb' && a === 'get_profile') return J({ js: { id: 7, status: 0 } });
+        if (t === 'account_info') return J({ js: { end_date: new Date(Date.now() + 40 * 864e5).toISOString().slice(0, 10) + ' 00:00:00' } });
+        if (t === 'itv' && a === 'get_genres') return J({ js: [{ id: '*', title: 'All' }].concat(liveCats.map(([id, n]) => ({ id, title: n }))) });
+        if (t === 'itv' && a === 'get_all_channels') return J({ js: { total_items: live.length, data: live.map(c => ({ id: String(c.stream_id), name: c.name, number: String(c.num), logo: '', tv_genre_id: c.category_id, cmd: 'ffmpeg http://localhost/ch/' + c.stream_id, tv_archive: String(c.tv_archive) })) } });
+        if (t === 'itv' && a === 'get_short_epg') return J({ js: epg(q('ch_id')).epg_listings.map(e => ({ name: Buffer.from(e.title, 'base64').toString(), descr: 'Program description.', start_timestamp: e.start_timestamp, stop_timestamp: e.stop_timestamp })) });
+        if (t === 'itv' && a === 'create_link') { const id = (/\/ch\/(\d+)/.exec(q('cmd') || '') || [])[1]; return J({ js: { cmd: id ? 'ffmpeg ' + BASE + '/live/' + USER + '/' + PASS + '/' + id + '.m3u8' : '' } }); }
+        if (t === 'vod' && a === 'get_categories') return J({ js: [{ id: '*', title: 'All' }].concat(vodCats.map(([id, n]) => ({ id, title: n }))) });
+        if (t === 'vod' && a === 'get_ordered_list') {
+            const L = vod.filter(v => v.category_id === q('category')), pg = Math.max(1, Number(q('p')) || 1);
+            return J({ js: { total_items: L.length, max_page_items: 14, data: L.slice((pg - 1) * 14, pg * 14).map(v => ({ id: String(v.stream_id), name: v.name, screenshot_uri: v.stream_icon, cmd: '/media/' + v.stream_id + '.mpg', year: '2024', rating_imdb: v.rating, added: new Date(Number(v.added) * 1000).toISOString().replace('T', ' ').slice(0, 19), description: 'A film for testing.', is_series: '0' })) } });
+        }
+        if (t === 'vod' && a === 'create_link') { const id = (/\/media\/(\d+)\.mpg/.exec(q('cmd') || '') || [])[1]; return J({ js: { cmd: id ? 'ffmpeg ' + BASE + '/movie/' + USER + '/' + PASS + '/' + id + '.mp4' : '' } }); }
+        return J({ js: [] });
+    }
     if (p === '/player_api.php') {
         if (q('username') !== USER || q('password') !== PASS) return J({ user_info: { auth: 0 } });
         const a = q('action'), c = q('category_id');
@@ -92,7 +123,15 @@ http.createServer((req, res) => {
         if (a === 'get_vod_info') return J(vodInfo(q('vod_id')));
         if (a === 'get_series_info') return J(seriesInfo(q('series_id')));
         if (a === 'get_short_epg') return J(epg(q('stream_id')));
+        if (a === 'get_simple_data_table') return J(epgDay(q('stream_id')));
         return J([]);
+    }
+    /* catch-up: the live test segments, one after another, as one finite TS file */
+    const ts = /^\/timeshift\/([^/]+)\/([^/]+)\/(\d+)\/(\d{4}-\d\d-\d\d:\d\d-\d\d)\/(\d+)\.ts$/.exec(p);
+    if (ts && ts[1] === USER && ts[2] === PASS) {
+        console.log('timeshift', ts[3] + 'min', ts[4], 'ch', ts[5]);
+        const bufs = []; for (let k = 0; k < segCount; k++) bufs.push(fs.readFileSync(path.join(M, 'live', 'seg' + String(k).padStart(3, '0') + '.ts')));
+        const all = Buffer.concat(bufs); res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': all.length }); return res.end(all);
     }
     if (p.startsWith('/img/')) return sendFile(req, res, path.join(M, 'img', path.basename(p)), 'image/jpeg');
     /* channel 118: 2 qualities, 2 audio tracks, Arabic subtitles (media/multi) */

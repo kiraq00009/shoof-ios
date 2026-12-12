@@ -189,7 +189,14 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
         guard let s = SchemeHandler.unb64u(b64), let u = URL(string: s), u.scheme == "http" || u.scheme == "https" else {
             return respond(t, 400, "text/plain", Data())
         }
-        let d = session.dataTask(with: URLRequest(url: u))
+        var req = URLRequest(url: u)
+        // headers the engine asked for (a Stalker portal wants its MAC cookie, a box user agent and a bearer token)
+        if let hb = t.request.value(forHTTPHeaderField: "X-Up-H"), let hs = SchemeHandler.unb64u(hb), let hd = hs.data(using: .utf8),
+           let h = try? JSONSerialization.jsonObject(with: hd) as? [String: String] {
+            for (k, v) in h { req.setValue(v, forHTTPHeaderField: k) }
+            req.httpShouldHandleCookies = false
+        }
+        let d = session.dataTask(with: req)
         lock.lock(); byData[d.taskIdentifier] = t; dataOf[ObjectIdentifier(t)] = d; lock.unlock()
         d.resume()
     }

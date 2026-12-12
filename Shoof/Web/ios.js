@@ -12,9 +12,9 @@
   var ce = console.error; console.error = function () { say('console.error: ' + Array.prototype.join.call(arguments, ' ')); return ce.apply(console, arguments); };
 
   var net = {
-    open: function (url) {
+    open: function (url, h) {
       var ctl = new AbortController();
-      return fetch('/_net/' + ShoofEngine.b64u(url), { signal: ctl.signal }).then(function (r) {
+      return fetch('/_net/' + ShoofEngine.b64u(url), { signal: ctl.signal, headers: h ? { 'X-Up-H': ShoofEngine.b64u(JSON.stringify(h)) } : {} }).then(function (r) {
         var rd = r.body.getReader();
         return {
           status: +(r.headers.get('X-Up-Status') || r.status), type: r.headers.get('X-Up-Type') || '',
@@ -50,10 +50,25 @@
       ['snd', 'fit', 'cue'].forEach(function (k) { try { o[k] = localStorage.getItem('shoof:' + k) || ''; } catch (e) {} });   // the player's own choices, kept with the site's
       cur = o;
       var one = function (type, id, x) {
-        return engine.call('/api/play?type=' + type + '&id=' + encodeURIComponent(id) + '&x=' + encodeURIComponent(x || '') + sidQ(), 'GET', '')
-          .then(function (r) { return r.status === 200 ? JSON.parse(r.text).alts : []; });
+        return engine.call('/api/play?type=' + type + '&id=' + encodeURIComponent(id) + '&x=' + encodeURIComponent(x || '') + (o.ps ? '&s=' + o.ps + '&e=' + o.pe : '') + sidQ(), 'GET', '')
+          .then(function (r) { if (r.status !== 200) return []; var j = JSON.parse(r.text); if (j.ua) o.ua = j.ua; return j.alts; });
       };
-      var jobs;
+      var jobs, lazy = false;
+      var oneJ = function (type, id, x) {
+        return engine.call('/api/play?type=' + type + '&id=' + encodeURIComponent(id) + '&x=' + encodeURIComponent(x || '') + sidQ(), 'GET', '')
+          .then(function (r) { return r.status === 200 ? JSON.parse(r.text) : null; });
+      };
+      if (o.type === 'live' && o.list && o.list.length > 1) {
+        var at = Math.max(0, Math.min(o.list.length - 1, o.index || 0));
+        jobs = [oneJ('live', o.list[at].id).then(function (j) {
+          if (j && j.ua) o.ua = j.ua;
+          if (!j || !j.lazy) return null;   // an ordinary account: every address now, as before
+          lazy = true;
+          return o.list.map(function (c, i) { return i === at ? j.alts : []; });
+        })];
+        jobs = [jobs[0].then(function (r) { return r || Promise.all(o.list.map(function (c) { return one('live', c.id, ''); })); })];
+        return jobs[0].then(function (urls) { o.urls = urls; o.lazy = lazy; wk.shoof.postMessage({ cmd: 'play', opts: o }); });
+      }
       if (o.type === 'live' && o.list) jobs = o.list.map(function (c) { return one('live', c.id, ''); });
       else if (o.episodes) jobs = o.episodes.map(function (e) { return one(o.type === 'vod' ? 'vod' : 'ep', e.id, e.x); });   /* a «my channels» run is films, not episodes */
       else jobs = [one(o.type, o.id, o.x)];
@@ -96,6 +111,13 @@
         reply({ urls: j.alts, id: String(c.id), n: c.n || "", no: Number(n) });
       });
     }).catch(function () { reply(null); });
+  };
+  /* zapping on a portal account: the next channel's link is asked for only now */
+  window.__shoofResolve = function (req, n) {
+    var c = cur && cur.list && cur.list[n];
+    var reply = function (us) { wk.shoof.postMessage({ cmd: 'resolved', req: req, n: n, urls: us || [] }); };
+    if (!c) { reply(null); return; }
+    getJ('/api/play?type=live&id=' + encodeURIComponent(c.id)).then(function (j) { reply(j && j.alts); }, function () { reply(null); });
   };
   window.__shoofPref = function (k, v) { try { localStorage.setItem('shoof:' + k, v); } catch (e) {} };
   /* Swift tells us which address actually streamed */

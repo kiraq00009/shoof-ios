@@ -44,6 +44,9 @@ final class PlayerVC: UIViewController {
 
     private let live: Bool
     private var names: [String] = []           // channel names or episode titles
+    private var rds: [Bool] = []               // live: which entries are radio stations
+    private let radioV = UIView(), radioIcon = UIImageView(), radioName = UILabel()
+    private var playerUA: String { let u = (o["ua"] as? String ?? "").trimmingCharacters(in: .whitespaces); return u.isEmpty ? SchemeHandler.UA : u }
     private var urls: [[String]] = []          // addresses per item
     private var k = 0                          // current item
     private var alt = 0                        // current address of the item
@@ -56,6 +59,17 @@ final class PlayerVC: UIViewController {
     private var seeking = false
     private var lastState: VLCMediaPlayerState = .stopped
     private var lastTimeMs: Int32 = -1, stuckSince: Date?
+    /* skip intro, next episode before the credits, the kids' daily limit (what the page knows comes in the opts) */
+    private let introB = UIButton(type: .system)
+    private let nextBox = UIView(), nextL = UILabel()
+    private let nextGo = UIButton(type: .system), nextNo = UIButton(type: .system)
+    private var introAt: Double = 0, introDone = false, nextState = 0, nextLeft = 0, lastNext = Date()
+    private var seekFrom: Double = -1, seekTo: Double = -1, seekAt: Date?
+    private var kidsLeft: Double = -1, watched: Double = 0, kidsOver = false
+    private var autoNext = true
+    private var tx: [String: Any] { o["tx"] as? [String: Any] ?? [:] }
+    private func txt(_ k: String, _ a: String, _ e: String) -> String { let v = tx[k] as? String ?? ""; return v.isEmpty ? tr(a, e) : v }
+    private var isEp: Bool { (o["type"] as? String) == "ep" && o["episodes"] != nil }
 
     private var ar: Bool { (o["lang"] as? String ?? Locale.preferredLanguages.first ?? "").hasPrefix("ar") }
     private func tr(_ a: String, _ e: String) -> String { ar ? a : e }
@@ -65,7 +79,7 @@ final class PlayerVC: UIViewController {
         live = (opts["type"] as? String) == "live"
         super.init(nibName: nil, bundle: nil)
         urls = (opts["urls"] as? [[String]]) ?? []
-        if live, let L = opts["list"] as? [[String: Any]] { names = L.map { $0["n"] as? String ?? "" }; ids = L.map { "\($0["id"] ?? "")" }; nos = L.map { ($0["no"] as? NSNumber)?.intValue ?? Int("\($0["no"] ?? "")") ?? 0 }; k = opts["index"] as? Int ?? 0 }
+        if live, let L = opts["list"] as? [[String: Any]] { names = L.map { $0["n"] as? String ?? "" }; ids = L.map { "\($0["id"] ?? "")" }; nos = L.map { ($0["no"] as? NSNumber)?.intValue ?? Int("\($0["no"] ?? "")") ?? 0 }; rds = L.map { ($0["rd"] as? NSNumber)?.intValue == 1 }; k = opts["index"] as? Int ?? 0 }
         else if let E = opts["episodes"] as? [[String: Any]] {
             names = E.map { e in
                 let se = e["se"].map { "\($0)" } ?? "", ep = e["e"].map { "\($0)" } ?? ""
@@ -78,6 +92,9 @@ final class PlayerVC: UIViewController {
         if let v = opts["snd"] as? String, v == "night" { snd = v }
         if let v = opts["fit"] as? String, ["contain", "cover", "fill"].contains(v) { fit = v }
         if let v = opts["cue"] as? String, ["s", "m", "l"].contains(v) { cue = v }
+        introAt = (opts["intro"] as? NSNumber)?.doubleValue ?? 0
+        kidsLeft = (opts["kl"] as? NSNumber)?.doubleValue ?? -1
+        autoNext = (opts["autoNext"] as? Bool) ?? true
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -92,6 +109,7 @@ final class PlayerVC: UIViewController {
         video.frame = view.bounds; video.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(video)
         player.drawable = video
+        buildRadio()
         buildOverlay()
         viewTap = UITapGestureRecognizer(target: self, action: #selector(tapped))
         view.addGestureRecognizer(viewTap)
@@ -192,10 +210,30 @@ final class PlayerVC: UIViewController {
             msgL.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.8),
             retryB.centerXAnchor.constraint(equalTo: view.centerXAnchor), retryB.topAnchor.constraint(equalTo: msgL.bottomAnchor, constant: 18),
         ])
+        buildEpTools()
         if ar { view.semanticContentAttribute = .forceRightToLeft; overlay.semanticContentAttribute = .forceRightToLeft }
         updateTitles()
     }
+    private func buildRadio() {
+        radioV.frame = view.bounds; radioV.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        radioV.backgroundColor = UIColor(red: 0.07, green: 0.065, blue: 0.06, alpha: 1); radioV.isHidden = true; radioV.isUserInteractionEnabled = false
+        radioIcon.image = UIImage(systemName: "radio", withConfiguration: UIImage.SymbolConfiguration(pointSize: 64, weight: .regular))
+        radioIcon.tintColor = UIColor(red: 1, green: 0.54, blue: 0.07, alpha: 1); radioIcon.contentMode = .center
+        radioName.textColor = .white; radioName.font = .systemFont(ofSize: 20, weight: .bold); radioName.textAlignment = .center; radioName.numberOfLines = 2
+        let st = UIStackView(arrangedSubviews: [radioIcon, radioName]); st.axis = .vertical; st.spacing = 18; st.alignment = .center
+        st.translatesAutoresizingMaskIntoConstraints = false
+        radioV.addSubview(st)
+        NSLayoutConstraint.activate([st.centerXAnchor.constraint(equalTo: radioV.centerXAnchor), st.centerYAnchor.constraint(equalTo: radioV.centerYAnchor),
+                                     st.leadingAnchor.constraint(greaterThanOrEqualTo: radioV.leadingAnchor, constant: 24), radioIcon.heightAnchor.constraint(equalToConstant: 110)])
+        view.addSubview(radioV)
+        if !UIAccessibility.isReduceMotionEnabled {   // a slow breath while the station plays
+            UIView.animate(withDuration: 1.6, delay: 0, options: [.autoreverse, .repeat, .allowUserInteraction, .curveEaseInOut]) { self.radioIcon.alpha = 0.45 }
+        }
+    }
     private func updateTitles() {
+        let isRadio = live && rds.indices.contains(k) && rds[k]
+        radioV.isHidden = !isRadio
+        if isRadio { radioName.text = names.indices.contains(k) ? names[k] : "" }
         let t = o["title"] as? String ?? ""
         if live { titleL.text = names.indices.contains(k) ? names[k] : t; subL.text = nil }
         else if o["episodes"] != nil { titleL.text = t; subL.text = names.indices.contains(k) ? names[k] : nil }
@@ -211,7 +249,7 @@ final class PlayerVC: UIViewController {
         hideMsg(); spinner.startAnimating()
         let m = VLCMedia(url: u)
         m.addOption(":network-caching=" + (live ? "2500" : "1500"))
-        m.addOption(":http-user-agent=" + SchemeHandler.UA)
+        m.addOption(":http-user-agent=" + playerUA)
         m.addOption(":http-reconnect")
         if seconds > 5 { m.addOption(":start-time=\(Int(seconds))") }
         m.addOption(":freetype-rel-fontsize=" + cueSize())
@@ -231,6 +269,8 @@ final class PlayerVC: UIViewController {
 
     private func tick() {
         if mv != nil { mvTick(); return }
+        if player.isPlaying { watched += 0.5 }
+        if kidsLeft >= 0 && watched >= kidsLeft && !kidsOver { kidsOver = true; closeTap(); return }
         if !overlay.isHidden, Date() > hideAt, player.isPlaying, !seeking { overlay.isHidden = true }
         if !tracksPicked && worked && player.isPlaying && (live || player.time.intValue > 600) { autoTracks() }
         if worked && !testDone { testHooks() }
@@ -255,7 +295,7 @@ final class PlayerVC: UIViewController {
         case .ended, .stopped:
             if lastState == .playing || lastState == .buffering {
                 if live { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.start(at: 0) } }
-                else if o["episodes"] != nil && k + 1 < urls.count { report(force: true); go(k + 1) }
+                else if o["episodes"] != nil && k + 1 < urls.count && (!isEp || (autoNext && nextState != 2)) { report(force: true); go(k + 1) }
                 else if worked { report(force: true); closeTap() }
                 else if !nextAddress() { fail() }
             }
@@ -269,6 +309,7 @@ final class PlayerVC: UIViewController {
             curL.text = fmt(t); durL.text = fmt(d)
         }
         lastTimeMs = t
+        epTick(t, d)
         if Date().timeIntervalSince(lastReport) > 5 { report(force: false) }
     }
     private func report(force: Bool) {
@@ -290,11 +331,23 @@ final class PlayerVC: UIViewController {
     }
     private func hideMsg() { msgL.isHidden = true; retryB.isHidden = true }
 
+    private var resolveReq = 0
+    func resolved(_ req: Int, _ n: Int, _ us: [String]) {
+        guard req == resolveReq, urls.indices.contains(n) else { return }
+        if us.isEmpty { spinner.stopAnimating(); msgL.text = tr("هاي القناة ما اشتغلت", "This channel did not play"); msgL.isHidden = false; showOverlay(); return }
+        urls[n] = us; go(n)
+    }
     private func go(_ n: Int) {
         guard urls.indices.contains(n) else { return }
+        if urls[n].isEmpty && live {   // a portal link is fetched when the channel is chosen
+            resolveReq += 1; spinner.startAnimating()
+            if n != k { titleL.text = names.indices.contains(n) ? names[n] : titleL.text }
+            host?.js("window.__shoofResolve&&window.__shoofResolve(\(resolveReq),\(n))"); return
+        }
         report(force: true)
         if n != k { lastK = k }
         if !live { subURL = nil; subName = ""; subShift = 0 }   // a file belongs to one title
+        epReset()
         k = n; alt = 0
         start(at: 0)
         if live { host?.js("window.__shoofLive&&window.__shoofLive(\(k))") }
@@ -317,7 +370,11 @@ final class PlayerVC: UIViewController {
     @objc private func seekStart() { seeking = true; hideAt = .distantFuture }
     @objc private func seekEnd() {
         let d = player.media?.length.intValue ?? 0
-        if d > 0 { player.time = VLCTime(int: Int32(Double(d) * Double(slider.value))) }
+        if d > 0 {
+            let from = currentSeconds(), to = Double(d) * Double(slider.value)
+            player.time = VLCTime(int: Int32(to))
+            seekFrom = from; seekTo = to / 1000; seekAt = Date()   // maybe the viewer skipping the intro: learnt if they keep watching
+        }
         seeking = false; showOverlay()
     }
     /* Once per media, like the website: the audio and the provider subtitles in the app's language, when the file has them. */
@@ -647,7 +704,7 @@ final class PlayerVC: UIViewController {
     private func mvPlay(_ s: Slot) {
         guard s.urls.indices.contains(s.u), let u = URL(string: s.urls[s.u]) else { s.label.text = tr("تعذّر التشغيل", "Can't play"); return }
         let media = VLCMedia(url: u)
-        media.addOption(":network-caching=2500"); media.addOption(":http-user-agent=" + SchemeHandler.UA); media.addOption(":http-reconnect")
+        media.addOption(":network-caching=2500"); media.addOption(":http-user-agent=" + playerUA); media.addOption(":http-reconnect")
         s.p.media = media; s.p.play()
         s.p.audio?.isMuted = mv?.firstIndex(where: { $0 === s }) != mvFocus
     }
@@ -705,8 +762,71 @@ final class PlayerVC: UIViewController {
         } else { testDone = true }
     }
 
+    /* ── skip intro / next episode ── */
+    private func pillB(_ b: UIButton, _ title: String, _ bg: UIColor, _ fg: UIColor, _ act: Selector) {
+        b.setTitle(title, for: .normal); b.tintColor = fg; b.setTitleColor(fg, for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: 16, weight: .bold)
+        b.backgroundColor = bg; b.layer.cornerRadius = 21
+        b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 20, bottom: 10, right: 20)
+        b.addTarget(self, action: act, for: .touchUpInside)
+        b.translatesAutoresizingMaskIntoConstraints = false
+    }
+    private func buildEpTools() {
+        pillB(introB, txt("intro", "تخطّى المقدّمة", "Skip intro"), UIColor.white.withAlphaComponent(0.92), .black, #selector(introTap))
+        introB.isHidden = true; view.addSubview(introB)
+        nextBox.backgroundColor = UIColor(white: 0.08, alpha: 0.9); nextBox.layer.cornerRadius = 18; nextBox.isHidden = true
+        nextBox.translatesAutoresizingMaskIntoConstraints = false
+        nextL.textColor = .white; nextL.font = .systemFont(ofSize: 16, weight: .bold); nextL.translatesAutoresizingMaskIntoConstraints = false
+        pillB(nextGo, txt("next", "الحلقة التالية", "Next episode"), UIColor(red: 1, green: 0.54, blue: 0.07, alpha: 1), .black, #selector(nextGoTap))
+        pillB(nextNo, txt("cancel", "إلغاء", "Cancel"), UIColor.white.withAlphaComponent(0.2), .white, #selector(nextNoTap))
+        let row = UIStackView(arrangedSubviews: [nextGo, nextNo]); row.spacing = 10; row.translatesAutoresizingMaskIntoConstraints = false
+        nextBox.addSubview(nextL); nextBox.addSubview(row); view.addSubview(nextBox)
+        let g = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            introB.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20), introB.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -64),
+            nextBox.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20), nextBox.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -64),
+            nextL.topAnchor.constraint(equalTo: nextBox.topAnchor, constant: 14), nextL.leadingAnchor.constraint(equalTo: nextBox.leadingAnchor, constant: 18),
+            nextL.trailingAnchor.constraint(lessThanOrEqualTo: nextBox.trailingAnchor, constant: -18),
+            row.topAnchor.constraint(equalTo: nextL.bottomAnchor, constant: 10), row.leadingAnchor.constraint(equalTo: nextBox.leadingAnchor, constant: 18),
+            row.trailingAnchor.constraint(equalTo: nextBox.trailingAnchor, constant: -18), row.bottomAnchor.constraint(equalTo: nextBox.bottomAnchor, constant: -14),
+        ])
+    }
+    private func epTick(_ t: Int32, _ d: Int32) {
+        guard isEp, d > 0 else { return }
+        let ts = Double(t) / 1000, ds = Double(d) / 1000
+        // learn where the intro ends from the viewer's own jump: forward from the start, and they kept watching 15 s
+        if let at = seekAt, Date().timeIntervalSince(at) > 15 {
+            if seekFrom <= 200 && seekTo >= 30 && seekTo <= 360 && seekTo - seekFrom >= 20 && ts >= seekTo && ts - seekTo < 60 {
+                introAt = seekTo; host?.js("window.__shoofIntro&&window.__shoofIntro(\(Int(seekTo)))")
+            }
+            seekAt = nil
+        }
+        let end = introAt > 0 ? introAt - 3 : 150
+        introB.isHidden = !(!introDone && ds > 600 && ts >= 3 && ts < end && nextBox.isHidden)
+        // the credits: offer the next episode 25 s before the end
+        if nextState == 0 && k + 1 < urls.count && autoNext && ds > 300 && ds - ts <= 25 && player.isPlaying {
+            nextState = 1; nextLeft = 8; lastNext = Date(); nextBox.isHidden = false; paintNext()
+        }
+        if nextState == 1 && Date().timeIntervalSince(lastNext) >= 1 {
+            lastNext = Date(); nextLeft -= 1; paintNext()
+            if nextLeft <= 0 { nextGoTap() }
+        }
+    }
+    private func paintNext() { nextL.text = txt("nextIn", "الحلقة التالية بعد %d", "Next episode in %d").replacingOccurrences(of: "%d", with: String(max(0, nextLeft))) }
+    @objc private func introTap() {
+        let ts = currentSeconds(), ds = Double(player.media?.length.intValue ?? 0) / 1000
+        let to = introAt > 0 ? introAt : min(ds - 30, ts + 85)
+        introDone = true; introB.isHidden = true
+        player.time = VLCTime(int: Int32(to * 1000))
+        if introAt <= 0 { seekFrom = ts; seekTo = to; seekAt = Date() }   // a guess: kept if they watch on
+    }
+    @objc private func nextGoTap() { nextState = 0; nextBox.isHidden = true; if k + 1 < urls.count { go(k + 1) } }
+    @objc private func nextNoTap() { nextState = 2; nextBox.isHidden = true }
+    private func epReset() { introDone = false; nextState = 0; seekAt = nil; introB.isHidden = true; nextBox.isHidden = true }
+
     @objc private func closeTap() {
         report(force: true)
+        if kidsLeft >= 0 || watched > 0 { host?.js("window.__shoofKids&&window.__shoofKids(\(Int(watched)),\(kidsOver ? 1 : 0))"); watched = 0 }
         timer?.invalidate(); timer = nil
         sleepT?.invalidate(); osdT?.invalidate()
         mv?.forEach { $0.p.stop() }; mv = nil
