@@ -2,7 +2,7 @@ name: shoof-ios
 on: [push, workflow_dispatch]
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: Shoof-ipa, path: Shoof-unsigned.ipa, if-no-files-found: error }
   shots:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +28,7 @@ jobs:
       - name: Build for simulator
         run: |
           xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath sd CODE_SIGNING_ALLOWED=NO ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO build > sim.log 2>&1 || { grep -n "error:" sim.log | head -60; exit 1; }
+            -derivedDataPath sd CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=NO build > sim.log 2>&1 || { grep -n "error:" sim.log | head -60; exit 1; }
       - name: Fake provider
         run: |
           cd ci && (node mock.js > ../mock.log 2>&1 &) && sleep 3 && curl -s "http://127.0.0.1:4901/player_api.php?username=tester&password=test123" | head -c 120; echo
