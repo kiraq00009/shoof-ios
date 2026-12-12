@@ -1,0 +1,510 @@
+import UIKit
+
+private func okItem(_ it: Item) -> Bool { !(Store.kidsMode || Store.lockAdult) || !isAdult(it.n) }
+private func items(_ j: [String: Any], _ type: String) -> [Item] { ((j["items"] as? [[String: Any]]) ?? []).compactMap { Item($0, type: type) }.filter(okItem) }
+
+/* ═══════════ home: featured, continue watching, favourites, newest ═══════════ */
+final class HeroCell: UICollectionViewCell {
+    static let id = "hero"
+    private let back = UIImageView(), poster = UIImageView(), shade = CAGradientLayer()
+    private let title = UILabel(), meta = UILabel(), tag = PadLabel()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.layer.cornerRadius = 18; contentView.clipsToBounds = true; contentView.backgroundColor = Theme.s1
+        back.contentMode = .scaleAspectFill; back.clipsToBounds = true; back.alpha = 0.55
+        shade.colors = [UIColor.clear.cgColor, Theme.bg.withAlphaComponent(0.92).cgColor]; shade.locations = [0.15, 1]
+        poster.contentMode = .scaleAspectFill; poster.clipsToBounds = true; poster.layer.cornerRadius = 10
+        poster.layer.borderWidth = 0.5; poster.layer.borderColor = UIColor(white: 1, alpha: 0.2).cgColor
+        title.font = Theme.font(22, .heavy); title.textColor = Theme.tx; title.numberOfLines = 2
+        meta.font = Theme.font(13, .semibold); meta.textColor = Theme.tx2
+        tag.font = Theme.font(11, .heavy); tag.textColor = Theme.onAcc; tag.backgroundColor = Theme.acc; tag.layer.cornerRadius = 7; tag.clipsToBounds = true
+        tag.pad = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+        [back, poster, title, meta, tag].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0) }
+        contentView.layer.insertSublayer(shade, above: back.layer)
+        NSLayoutConstraint.activate([
+            back.topAnchor.constraint(equalTo: contentView.topAnchor), back.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            back.leadingAnchor.constraint(equalTo: contentView.leadingAnchor), back.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            poster.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16), poster.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
+            poster.widthAnchor.constraint(equalToConstant: 104), poster.heightAnchor.constraint(equalToConstant: 156),
+            title.leadingAnchor.constraint(equalTo: poster.trailingAnchor, constant: 14), title.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            meta.leadingAnchor.constraint(equalTo: title.leadingAnchor), meta.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+            meta.bottomAnchor.constraint(equalTo: poster.bottomAnchor), title.bottomAnchor.constraint(equalTo: meta.topAnchor, constant: -4),
+            tag.leadingAnchor.constraint(equalTo: title.leadingAnchor), tag.bottomAnchor.constraint(equalTo: title.topAnchor, constant: -8)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layoutSubviews() { super.layoutSubviews(); shade.frame = contentView.bounds }
+    func set(_ it: Item) {
+        title.text = it.n
+        meta.text = [it.y, it.r > 0 ? String(format: "★ %.1f", it.r) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        tag.text = it.type == "series" ? L.t("series") : L.t("movies")
+        let ph = Ph.poster(it.n)
+        Img.shared.load(it.i, into: poster, placeholder: ph)
+        Img.shared.load(it.i, into: back, placeholder: nil)
+    }
+}
+
+final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
+    private enum Kind { case hero, posters }
+    private struct Row { var kind: Kind; var title: String; var items: [Item]; var prog: [Double?] = []; var sub: [String?] = []; var more: (() -> Void)? = nil }
+    private var rows: [Row] = []
+    private var cv: UICollectionView!
+    private let state = StateView()
+    private var hero: [Item] = [], vod: [Item] = [], ser: [Item] = []
+    private var err: String?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.bg
+        navigationItem.title = Accounts.current.map { Accounts.name($0) } ?? L.t("home")
+        navigationItem.rightBarButtonItem = searchButton(self)
+        cv = UICollectionView(frame: view.bounds, collectionViewLayout: layout())
+        cv.backgroundColor = Theme.bg; cv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cv.register(HeroCell.self, forCellWithReuseIdentifier: HeroCell.id)
+        cv.register(PosterCell.self, forCellWithReuseIdentifier: PosterCell.id)
+        cv.register(HeadView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: HeadView.id)
+        cv.dataSource = self; cv.delegate = self
+        let rc = UIRefreshControl(); rc.tintColor = Theme.acc; rc.addTarget(self, action: #selector(reload), for: .valueChanged); cv.refreshControl = rc
+        view.addSubview(cv)
+        state.frame = view.bounds; state.autoresizingMask = [.flexibleWidth, .flexibleHeight]; state.onRetry = { [weak self] in self?.reload() }
+        view.addSubview(state)
+        NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: .shoofPlayed, object: nil)
+        reload()
+    }
+    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); rebuild() }
+
+    @objc func reload() {
+        if rows.isEmpty { state.loading() }
+        err = nil
+        let g = DispatchGroup()
+        g.enter(); Api.call("/api/hero?lang=" + L.lang) { [weak self] st, j in
+            self?.hero = ((j["items"] as? [[String: Any]]) ?? []).compactMap { h in (h["it"] as? [String: Any]).flatMap { Item($0, type: h["t"] as? String ?? "vod") } }.filter(okItem)
+            if st != 200 { self?.err = Accounts.errorText(j) }
+            g.leave()
+        }
+        g.enter(); Api.call("/api/items?type=vod&off=0&lim=30") { [weak self] st, j in self?.vod = items(j, "vod"); if st != 200 { self?.err = Accounts.errorText(j) }; g.leave() }
+        g.enter(); Api.call("/api/items?type=series&off=0&lim=30") { [weak self] st, j in self?.ser = items(j, "series"); g.leave() }
+        g.notify(queue: .main) { [weak self] in
+            guard let s = self else { return }
+            s.cv.refreshControl?.endRefreshing()
+            s.rebuild()
+            if s.rows.isEmpty { if let e = s.err { s.state.failed(e) } else { s.state.empty() } } else { s.state.hide() }
+            if SelfTest.on { NSLog("shoof: TEST home hero=%d vod=%d series=%d", s.hero.count, s.vod.count, s.ser.count) }
+        }
+    }
+
+    @objc private func rebuild() {
+        var R: [Row] = []
+        if !hero.isEmpty { R.append(Row(kind: .hero, title: "", items: Array(hero.prefix(10)))) }
+        let cont = Store.continueList().prefix(20)
+        if !cont.isEmpty {
+            var r = Row(kind: .posters, title: L.t("continue_watching"), items: [])
+            for e in cont {
+                let isEp = (e["type"] as? String) == "ep"
+                var it = Item(type: isEp ? "series" : "vod", id: isEp ? (e["show"] as? String ?? "") : (e["id"] as? String ?? ""), n: e["n"] as? String ?? "")
+                it.i = e["i"] as? String ?? ""; it.x = e["x"] as? String ?? ""; it.y = e["y"] as? String ?? ""
+                let t = (e["t"] as? NSNumber)?.doubleValue ?? 0, d = (e["d"] as? NSNumber)?.doubleValue ?? 0
+                r.items.append(it); r.prog.append(d > 0 ? t / d : nil); r.sub.append(e["sub"] as? String)
+            }
+            R.append(r)
+        }
+        let fav = Store.favs().filter { $0.type != "live" }
+        if !fav.isEmpty { R.append(Row(kind: .posters, title: L.t("fav_list"), items: Array(fav.prefix(30)))) }
+        if !vod.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_movies"), items: vod, more: { [weak self] in (self?.tabBarController as? MainTabs)?.select(2) })) }
+        if !ser.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_series"), items: ser, more: { [weak self] in (self?.tabBarController as? MainTabs)?.select(3) })) }
+        rows = R
+        cv?.reloadData()
+        if !rows.isEmpty { state.hide() }
+    }
+
+    private func layout() -> UICollectionViewCompositionalLayout {
+        UICollectionViewCompositionalLayout { [weak self] k, env in
+            guard let s = self, k < s.rows.count else { return nil }
+            let w = env.container.effectiveContentSize.width
+            if s.rows[k].kind == .hero {
+                let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .fractionalHeight(1)))
+                let gw: NSCollectionLayoutDimension = w > 700 ? .absolute(min(640, w * 0.62)) : .fractionalWidth(0.9)
+                let g = NSCollectionLayoutGroup.horizontal(layoutSize: NSCollectionLayoutSize(widthDimension: gw, heightDimension: .absolute(236)), subitems: [item])
+                let sec = NSCollectionLayoutSection(group: g)
+                sec.orthogonalScrollingBehavior = .groupPagingCentered
+                sec.interGroupSpacing = 12
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
+                return sec
+            }
+            let cw: CGFloat = w > 700 ? 150 : 118
+            let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(cw * 1.5 + 44)))
+            let g = NSCollectionLayoutGroup.horizontal(layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(cw), heightDimension: .estimated(cw * 1.5 + 44)), subitems: [item])
+            let sec = NSCollectionLayoutSection(group: g)
+            sec.orthogonalScrollingBehavior = .continuous
+            sec.interGroupSpacing = 10
+            sec.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 18, trailing: 16)
+            let h = NSCollectionLayoutBoundarySupplementaryItem(layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(44)), elementKind: UICollectionView.elementKindSectionHeader, alignment: .top)
+            sec.boundarySupplementaryItems = [h]
+            return sec
+        }
+    }
+
+    func numberOfSections(in c: UICollectionView) -> Int { rows.count }
+    func collectionView(_ c: UICollectionView, numberOfItemsInSection s: Int) -> Int { rows[s].items.count }
+    func collectionView(_ c: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
+        let r = rows[ip.section], it = r.items[ip.item]
+        if r.kind == .hero {
+            let cell = c.dequeueReusableCell(withReuseIdentifier: HeroCell.id, for: ip) as! HeroCell
+            cell.set(it); return cell
+        }
+        let cell = c.dequeueReusableCell(withReuseIdentifier: PosterCell.id, for: ip) as! PosterCell
+        cell.set(it, progress: ip.item < r.prog.count ? r.prog[ip.item] : nil, meta: ip.item < r.sub.count ? r.sub[ip.item] : nil)
+        return cell
+    }
+    func collectionView(_ c: UICollectionView, viewForSupplementaryElementOfKind kind: String, at ip: IndexPath) -> UICollectionReusableView {
+        let h = c.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: HeadView.id, for: ip) as! HeadView
+        let r = rows[ip.section]
+        h.label.text = r.title
+        h.more.setTitle(r.more == nil ? nil : L.t("see_all"), for: .normal)
+        h.more.isHidden = r.more == nil
+        h.onMore = r.more
+        return h
+    }
+    func collectionView(_ c: UICollectionView, didSelectItemAt ip: IndexPath) { openItem(rows[ip.section].items[ip.item], from: self) }
+}
+
+/* ═══════════ movies / series: categories + a grid that loads page by page ═══════════ */
+final class GridVC: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
+    let type: String
+    private var cats: [(id: String, name: String)] = []
+    private var pick = 0
+    private var list: [Item] = []
+    private var total = 0, loadingMore = false, token = 0
+    private let chips = Chips()
+    private var cv: UICollectionView!
+    private let state = StateView()
+    init(type: String) { self.type = type; super.init(nibName: nil, bundle: nil) }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.bg
+        navigationItem.title = L.t(type == "vod" ? "movies" : "series")
+        navigationItem.rightBarButtonItem = searchButton(self)
+        chips.translatesAutoresizingMaskIntoConstraints = false
+        cv = UICollectionView(frame: .zero, collectionViewLayout: gridLayout())
+        cv.backgroundColor = Theme.bg; cv.translatesAutoresizingMaskIntoConstraints = false
+        cv.register(PosterCell.self, forCellWithReuseIdentifier: PosterCell.id)
+        cv.dataSource = self; cv.delegate = self
+        state.translatesAutoresizingMaskIntoConstraints = false
+        state.onRetry = { [weak self] in self?.loadCats() }
+        [chips, cv, state].forEach { view.addSubview($0) }
+        NSLayoutConstraint.activate([
+            chips.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), chips.leadingAnchor.constraint(equalTo: view.leadingAnchor), chips.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            cv.topAnchor.constraint(equalTo: chips.bottomAnchor), cv.leadingAnchor.constraint(equalTo: view.leadingAnchor), cv.trailingAnchor.constraint(equalTo: view.trailingAnchor), cv.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            state.topAnchor.constraint(equalTo: chips.bottomAnchor), state.leadingAnchor.constraint(equalTo: view.leadingAnchor), state.trailingAnchor.constraint(equalTo: view.trailingAnchor), state.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        chips.onPick = { [weak self] k in self?.pick = k; self?.loadList() }
+        loadCats()
+    }
+    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); cv?.reloadData() }
+    private var pickFav: Bool { pick < cats.count && cats[pick].id == "~fav" }
+
+    private func loadCats() {
+        state.loading()
+        Api.call("/api/cats?type=" + type) { [weak self] st, j in
+            guard let s = self else { return }
+            if st != 200 { s.state.failed(Accounts.errorText(j)); return }
+            let lock = Store.kidsMode || Store.lockAdult
+            var C: [(id: String, name: String)] = [("", L.t("all_new"))]
+            if !Store.favs(s.type).isEmpty { C.append(("~fav", "★ " + L.t("fav_list"))) }
+            for c in (j["items"] as? [[String: Any]]) ?? [] {
+                let n = c["name"] as? String ?? ""
+                if lock && isAdult(n) { continue }
+                C.append(("\(c["id"] ?? "")", n))
+            }
+            s.cats = C; s.pick = 0
+            s.chips.names = C.map { $0.name }; s.chips.selected = 0
+            s.loadList()
+        }
+    }
+    private func loadList() {
+        token += 1; let my = token
+        list = []; total = 0; cv.reloadData()
+        guard pick < cats.count else { return }
+        if pickFav { list = Store.favs(type); total = list.count; cv.reloadData(); if list.isEmpty { state.empty() } else { state.hide() }; return }
+        state.loading()
+        page(my)
+    }
+    private func page(_ my: Int) {
+        loadingMore = true
+        let cat = cats[pick].id
+        Api.call("/api/items?type=\(type)&cat=\(Api.q(cat))&off=\(list.count)&lim=60") { [weak self] st, j in
+            guard let s = self, my == s.token else { return }
+            s.loadingMore = false
+            if st != 200 { if s.list.isEmpty { s.state.failed(Accounts.errorText(j)) }; return }
+            let add = items(j, s.type)
+            s.total = (j["total"] as? NSNumber)?.intValue ?? 0
+            let from = s.list.count
+            s.list += add
+            if from == 0 { s.cv.reloadData() } else { s.cv.insertItems(at: (from..<s.list.count).map { IndexPath(item: $0, section: 0) }) }
+            if s.list.isEmpty { s.state.empty() } else { s.state.hide() }
+            if SelfTest.on && from == 0 { NSLog("shoof: TEST grid %@ cats=%d items=%d", s.type, s.cats.count, s.list.count) }
+        }
+    }
+    func collectionView(_ c: UICollectionView, numberOfItemsInSection s: Int) -> Int { list.count }
+    func collectionView(_ c: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
+        let cell = c.dequeueReusableCell(withReuseIdentifier: PosterCell.id, for: ip) as! PosterCell
+        let it = list[ip.item]
+        let p = Store.progress("vod:" + it.id)
+        cell.set(it, progress: p.flatMap { $0.d > 0 ? $0.t / $0.d : nil })
+        return cell
+    }
+    func collectionView(_ c: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt ip: IndexPath) {
+        if !pickFav, !loadingMore, ip.item >= list.count - 12, list.count < total { page(token) }
+    }
+    func collectionView(_ c: UICollectionView, didSelectItemAt ip: IndexPath) { openItem(list[ip.item], from: self) }
+    func openFirst() { if let it = list.first { openItem(it, from: self) } }
+}
+
+/* ═══════════ live: categories + channels ═══════════ */
+final class ChannelCell: UITableViewCell {
+    static let id = "ch"
+    let logo = UIImageView(), no = UILabel(), name = UILabel(), arch = UIImageView(), star = UIButton(type: .system)
+    var onStar: (() -> Void)?
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = Theme.bg
+        let sel = UIView(); sel.backgroundColor = Theme.s2; selectedBackgroundView = sel
+        logo.contentMode = .scaleAspectFit; logo.backgroundColor = Theme.s1; logo.layer.cornerRadius = 8; logo.clipsToBounds = true
+        no.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold); no.textColor = Theme.tx3; no.textAlignment = .center
+        name.font = Theme.font(15, .semibold); name.textColor = Theme.tx; name.numberOfLines = 2
+        arch.image = UIImage(systemName: "clock.arrow.circlepath"); arch.tintColor = Theme.tx3; arch.contentMode = .scaleAspectFit
+        star.addTarget(self, action: #selector(starTap), for: .touchUpInside)
+        [logo, no, name, arch, star].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0) }
+        NSLayoutConstraint.activate([
+            no.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8), no.widthAnchor.constraint(equalToConstant: 34), no.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            logo.leadingAnchor.constraint(equalTo: no.trailingAnchor, constant: 4), logo.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            logo.widthAnchor.constraint(equalToConstant: 64), logo.heightAnchor.constraint(equalToConstant: 44),
+            name.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 12), name.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            arch.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: 6), arch.centerYAnchor.constraint(equalTo: contentView.centerYAnchor), arch.widthAnchor.constraint(equalToConstant: 16),
+            star.leadingAnchor.constraint(equalTo: arch.trailingAnchor, constant: 4), star.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+            star.centerYAnchor.constraint(equalTo: contentView.centerYAnchor), star.widthAnchor.constraint(equalToConstant: 40), star.heightAnchor.constraint(equalToConstant: 40),
+            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 62)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    @objc private func starTap() { onStar?() }
+    func set(_ c: Item) {
+        name.text = c.n
+        no.text = c.no > 0 ? "\(c.no)" : ""
+        arch.isHidden = c.ar == 0
+        Img.shared.load(c.i, into: logo, placeholder: Ph.logo)
+        let on = Store.isFav(c)
+        star.setImage(UIImage(systemName: on ? "star.fill" : "star"), for: .normal)
+        star.tintColor = on ? Theme.acc : Theme.tx3
+    }
+}
+
+final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    private var cats: [(id: String, name: String)] = []
+    private var pick = 0
+    private var list: [Item] = []
+    private var total = 0, loadingMore = false, token = 0
+    private let chips = Chips()
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let state = StateView()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.bg
+        navigationItem.title = L.t("live")
+        navigationItem.rightBarButtonItem = searchButton(self)
+        table.backgroundColor = Theme.bg; table.separatorColor = Theme.line; table.rowHeight = UITableView.automaticDimension; table.estimatedRowHeight = 64
+        table.register(ChannelCell.self, forCellReuseIdentifier: ChannelCell.id)
+        table.dataSource = self; table.delegate = self
+        [chips, table, state].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
+        NSLayoutConstraint.activate([
+            chips.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), chips.leadingAnchor.constraint(equalTo: view.leadingAnchor), chips.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            table.topAnchor.constraint(equalTo: chips.bottomAnchor), table.leadingAnchor.constraint(equalTo: view.leadingAnchor), table.trailingAnchor.constraint(equalTo: view.trailingAnchor), table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            state.topAnchor.constraint(equalTo: chips.bottomAnchor), state.leadingAnchor.constraint(equalTo: view.leadingAnchor), state.trailingAnchor.constraint(equalTo: view.trailingAnchor), state.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        state.onRetry = { [weak self] in self?.loadCats() }
+        chips.onPick = { [weak self] k in self?.pick = k; self?.loadList() }
+        loadCats()
+    }
+    private var pickFav: Bool { pick < cats.count && cats[pick].id == "~fav" }
+
+    private func loadCats() {
+        state.loading()
+        Api.call("/api/cats?type=live") { [weak self] st, j in
+            guard let s = self else { return }
+            if st != 200 { s.state.failed(Accounts.errorText(j)); return }
+            let lock = Store.kidsMode || Store.lockAdult
+            var C: [(id: String, name: String)] = [("~fav", "★ " + L.t("fav_ch"))]
+            for c in (j["items"] as? [[String: Any]]) ?? [] {
+                let n = c["name"] as? String ?? ""
+                if lock && isAdult(n) { continue }
+                C.append(("\(c["id"] ?? "")", n))
+            }
+            if C.count == 1 { C.append(("", L.t("all"))) }   // a list without categories
+            s.cats = C
+            s.pick = Store.favs("live").isEmpty && C.count > 1 ? 1 : 0
+            s.chips.names = C.map { $0.name }; s.chips.selected = s.pick
+            s.loadList()
+        }
+    }
+    private func loadList() {
+        token += 1; let my = token
+        list = []; total = 0; table.reloadData()
+        guard pick < cats.count else { return }
+        if pickFav { list = Store.favs("live"); total = list.count; table.reloadData(); if list.isEmpty { state.empty(L.t("fav_ch_none")) } else { state.hide() }; return }
+        state.loading()
+        page(my)
+    }
+    private func page(_ my: Int) {
+        loadingMore = true
+        Api.call("/api/items?type=live&cat=\(Api.q(cats[pick].id))&off=\(list.count)&lim=300") { [weak self] st, j in
+            guard let s = self, my == s.token else { return }
+            s.loadingMore = false
+            if st != 200 { if s.list.isEmpty { s.state.failed(Accounts.errorText(j)) }; return }
+            s.total = (j["total"] as? NSNumber)?.intValue ?? 0
+            s.list += items(j, "live")
+            s.table.reloadData()
+            if s.list.isEmpty { s.state.empty() } else { s.state.hide() }
+            if SelfTest.on { NSLog("shoof: TEST live cats=%d channels=%d", s.cats.count, s.list.count) }
+        }
+    }
+    func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { list.count }
+    func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let cell = t.dequeueReusableCell(withIdentifier: ChannelCell.id, for: ip) as! ChannelCell
+        let c = list[ip.row]
+        cell.set(c)
+        cell.onStar = { [weak self, weak cell] in
+            let on = Store.toggleFav(c)
+            Toast.show(L.t(on ? "fav_added" : "fav_removed"))
+            cell?.set(c)
+            if self?.pickFav == true { self?.loadList() }
+        }
+        return cell
+    }
+    func tableView(_ t: UITableView, willDisplay cell: UITableViewCell, forRowAt ip: IndexPath) {
+        if !pickFav, !loadingMore, ip.row >= list.count - 30, list.count < total { page(token) }
+    }
+    func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        t.deselectRow(at: ip, animated: true)
+        Play.live(list, index: ip.row)
+    }
+    func tableView(_ t: UITableView, contextMenuConfigurationForRowAt ip: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        let c = list[ip.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            var acts: [UIAction] = [UIAction(title: L.t("play"), image: UIImage(systemName: "play.fill")) { _ in self.map { Play.live($0.list, index: ip.row) } }]
+            acts.append(UIAction(title: L.t("guide"), image: UIImage(systemName: "list.bullet.rectangle")) { _ in self?.navigationController?.pushViewController(GuideVC(c), animated: true) })
+            return UIMenu(title: c.n, children: acts)
+        }
+    }
+}
+
+/// a channel's programmes: now and next, and the past ones to watch again when it has archive
+final class GuideVC: UITableViewController {
+    let ch: Item
+    private var L0: [[String: Any]] = []
+    init(_ c: Item) { ch = c; super.init(style: .insetGrouped) }
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        navigationItem.title = ch.n
+        tableView.backgroundColor = Theme.bg
+        Api.call("/api/epg?id=\(Api.q(ch.id))" + (ch.ar > 0 ? "&past=1" : "")) { [weak self] _, j in
+            self?.L0 = (j["items"] as? [[String: Any]]) ?? []
+            self?.tableView.reloadData()
+            if self?.L0.isEmpty == true { let s = StateView(); s.empty(L.t("no_epg")); self?.tableView.backgroundView = s }
+        }
+    }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { L0.count }
+    override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let c = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let e = L0[ip.row]
+        let s = ((e["s"] as? NSNumber)?.doubleValue ?? 0) / 1000, en = ((e["e"] as? NSNumber)?.doubleValue ?? 0) / 1000
+        let f = DateFormatter(); f.dateFormat = "EEE HH:mm"; f.locale = Locale(identifier: L.lang)
+        let now = Date().timeIntervalSince1970
+        c.textLabel?.text = e["t"] as? String
+        c.textLabel?.textColor = s <= now && now < en ? Theme.acc : Theme.tx
+        c.detailTextLabel?.text = f.string(from: Date(timeIntervalSince1970: s)) + " – " + f.string(from: Date(timeIntervalSince1970: en))
+        c.detailTextLabel?.textColor = Theme.tx3
+        c.backgroundColor = Theme.s1
+        let past = en < now && ((e["ar"] as? NSNumber)?.intValue ?? 0) == 1 && ch.ar > 0
+        c.accessoryType = past || (s <= now && now < en) ? .disclosureIndicator : .none
+        return c
+    }
+    override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        t.deselectRow(at: ip, animated: true)
+        let e = L0[ip.row]
+        let s = (e["s"] as? NSNumber)?.doubleValue ?? 0, en = (e["e"] as? NSNumber)?.doubleValue ?? 0
+        let now = Date().timeIntervalSince1970 * 1000
+        if s <= now && now < en { Play.live([ch], index: 0) }
+        else if en < now && ch.ar > 0 { Play.archive(ch, start: s, end: en, title: e["t"] as? String ?? "") }
+    }
+}
+
+/* ═══════════ search: channels, films and series at once ═══════════ */
+final class SearchVC: UIViewController, UISearchBarDelegate, UITableViewDataSource, UITableViewDelegate {
+    private let bar = UISearchBar()
+    private let table = UITableView(frame: .zero, style: .grouped)
+    private let state = StateView()
+    private var res: [(title: String, items: [Item])] = []
+    private var timer: Timer?
+    private var token = 0
+    var initial = ""
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.bg
+        bar.placeholder = L.t("search_ph"); bar.delegate = self; bar.searchBarStyle = .minimal
+        bar.searchTextField.textColor = Theme.tx
+        navigationItem.titleView = bar
+        table.backgroundColor = Theme.bg; table.separatorColor = Theme.line; table.dataSource = self; table.delegate = self
+        table.keyboardDismissMode = .onDrag
+        [table, state].forEach { $0.frame = view.bounds; $0.autoresizingMask = [.flexibleWidth, .flexibleHeight]; view.addSubview($0) }
+        state.empty(L.t("search_hint"))
+        if !initial.isEmpty { bar.text = initial; run(initial) }
+    }
+    override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); if initial.isEmpty { bar.becomeFirstResponder() } }
+    func searchBar(_ b: UISearchBar, textDidChange s: String) {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in self?.run(s) }
+    }
+    func searchBarSearchButtonClicked(_ b: UISearchBar) { b.resignFirstResponder(); run(b.text ?? "") }
+    private func run(_ s0: String) {
+        let s = s0.trimmingCharacters(in: .whitespaces)
+        token += 1; let my = token
+        if s.count < 2 { res = []; table.reloadData(); state.empty(L.t("search_hint")); return }
+        state.loading()
+        Api.call("/api/search?q=\(Api.q(s))&lang=" + L.lang) { [weak self] st, j in
+            guard let x = self, my == x.token else { return }
+            var R: [(title: String, items: [Item])] = []
+            for (t, k) in [("live", "channels"), ("vod", "movies"), ("series", "series")] {
+                let L0 = ((j[t] as? [[String: Any]]) ?? []).compactMap { Item($0, type: t) }.filter(okItem)
+                if !L0.isEmpty { R.append((L.t(k), Array(L0.prefix(60)))) }
+            }
+            x.res = R; x.table.reloadData()
+            if R.isEmpty { x.state.empty(L.t("no_results", ["q": s])) } else { x.state.hide() }
+            if SelfTest.on { NSLog("shoof: TEST search %@ groups=%d", s, R.count) }
+        }
+    }
+    func numberOfSections(in t: UITableView) -> Int { res.count }
+    func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? { res[s].title }
+    func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { res[s].items.count }
+    func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        let it = res[ip.section].items[ip.row]
+        let c = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        c.backgroundColor = Theme.bg
+        c.textLabel?.text = it.n; c.textLabel?.textColor = Theme.tx; c.textLabel?.font = Theme.font(15, .semibold)
+        c.detailTextLabel?.text = [it.y, it.r > 0 ? String(format: "★ %.1f", it.r) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        c.detailTextLabel?.textColor = Theme.tx3
+        c.imageView?.image = Ph.poster(it.n, size: CGSize(width: 40, height: it.type == "live" ? 40 : 60))
+        c.imageView?.contentMode = .scaleAspectFill; c.imageView?.clipsToBounds = true; c.imageView?.layer.cornerRadius = 6
+        if let iv = c.imageView { Img.shared.load(it.i, into: iv, placeholder: iv.image) }
+        return c
+    }
+    func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
+        t.deselectRow(at: ip, animated: true)
+        let it = res[ip.section].items[ip.row]
+        if it.type == "live" { Play.live(res[ip.section].items, index: ip.row) } else { openItem(it, from: self) }
+    }
+}

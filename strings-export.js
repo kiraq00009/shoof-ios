@@ -1,0 +1,21 @@
+// Exports the site's strings (every language) to Shoof/strings.json for the native screens: node strings-export.js
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const root = path.resolve(__dirname, '../..');
+const ctx = { window: {}, localStorage: { getItem: () => null, setItem() {} }, navigator: { languages: ['en'] }, document: { documentElement: {} } };
+ctx.window = ctx; vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(root, 'public/js/i18n.js'), 'utf8'), ctx);
+const ld = path.join(root, 'public/js/lang');
+if (fs.existsSync(ld)) for (const f of fs.readdirSync(ld)) if (f.endsWith('.js')) vm.runInContext(fs.readFileSync(path.join(ld, f), 'utf8'), ctx);
+const I = ctx.I18N, out = {};
+ctx.I18N.set('en', true);
+// every key known in English, read in each language (missing → English, as the site does)
+const src = fs.readFileSync(path.join(root, 'public/js/i18n.js'), 'utf8');
+const enBlock = src.slice(src.indexOf('L.en = {'), src.indexOf('\n  };', src.indexOf('L.en = {')));
+const keys = [...new Set([...enBlock.matchAll(/(?:^|[\s,{])([a-z_][a-z0-9_]*)\s*:/g)].map(m => m[1]))];
+for (const l of I.list()) {
+  I.set(l.code, true); const d = { _name: l.name, _dir: I.dir };
+  for (const k of keys) { const v = I.t(k); if (v !== k) d[k] = v; }
+  out[l.code] = d;
+}
+fs.writeFileSync(path.join(__dirname, 'Shoof', 'strings.json'), JSON.stringify(out));
+console.log('strings:', Object.keys(out).join(' '), 'keys:', Object.keys(out.en).length);

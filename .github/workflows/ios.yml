@@ -40,13 +40,13 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
           xcrun simctl launch "$UDID" app.shoof.ios -shoofTest 1
-          sleep 10; xcrun simctl io "$UDID" screenshot shots/1start.png
-          sleep 12; xcrun simctl io "$UDID" screenshot shots/2home.png
-          sleep 16; xcrun simctl io "$UDID" screenshot shots/3player.png
-          sleep 10; xcrun simctl io "$UDID" screenshot shots/4player.png
-          sleep 12; xcrun simctl io "$UDID" screenshot shots/5multi.png
-          sleep 10; xcrun simctl io "$UDID" screenshot shots/6multi.png
-          sleep 15; xcrun simctl io "$UDID" screenshot shots/7multi.png
+          sleep 10; xcrun simctl io "$UDID" screenshot shots/1home.png
+          sleep 12; xcrun simctl io "$UDID" screenshot shots/2movies.png
+          sleep 16; xcrun simctl io "$UDID" screenshot shots/3film.png
+          sleep 10; xcrun simctl io "$UDID" screenshot shots/4live.png
+          sleep 12; xcrun simctl io "$UDID" screenshot shots/5series.png
+          sleep 10; xcrun simctl io "$UDID" screenshot shots/6player.png
+          sleep 15; xcrun simctl io "$UDID" screenshot shots/7player.png
           sleep 15; xcrun simctl io "$UDID" screenshot shots/8multi.png
           sleep 12; xcrun simctl io "$UDID" screenshot shots/9multi.png
           xcrun simctl spawn "$UDID" log show --last 6m --predicate 'process == "Shoof"' --style compact 2>/dev/null | grep -iE "shoof:|error|exception|crash" | tail -80 > shots/log.txt || true

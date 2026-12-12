@@ -10,114 +10,158 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        AppDelegate.styleBars()
         let w = UIWindow(frame: UIScreen.main.bounds)
-        w.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.043, alpha: 1)
+        w.backgroundColor = Theme.bg
+        w.tintColor = Theme.acc
         w.rootViewController = WebVC()
         w.makeKeyAndVisible()
         window = w
         return true
     }
 
+    /// colours of the system bars, and the reading direction of the chosen language
+    static func styleBars() {
+        UIView.appearance().semanticContentAttribute = L.rtl ? .forceRightToLeft : .forceLeftToRight
+        let nb = UINavigationBarAppearance()
+        nb.configureWithOpaqueBackground()
+        nb.backgroundColor = Theme.bg
+        nb.shadowColor = .clear
+        nb.titleTextAttributes = [.foregroundColor: Theme.tx, .font: Theme.font(17, .bold)]
+        nb.largeTitleTextAttributes = [.foregroundColor: Theme.tx, .font: Theme.font(32, .heavy)]
+        UINavigationBar.appearance().standardAppearance = nb
+        UINavigationBar.appearance().scrollEdgeAppearance = nb
+        UINavigationBar.appearance().compactAppearance = nb
+        UINavigationBar.appearance().tintColor = Theme.acc
+        let tb = UITabBarAppearance()
+        tb.configureWithOpaqueBackground()
+        tb.backgroundColor = Theme.s1
+        tb.shadowColor = Theme.line
+        for l in [tb.stackedLayoutAppearance, tb.inlineLayoutAppearance, tb.compactInlineLayoutAppearance] {
+            l.normal.iconColor = Theme.tx3
+            l.normal.titleTextAttributes = [.foregroundColor: Theme.tx3, .font: Theme.font(10, .semibold)]
+            l.selected.iconColor = Theme.acc
+            l.selected.titleTextAttributes = [.foregroundColor: Theme.acc, .font: Theme.font(10, .bold)]
+        }
+        UITabBar.appearance().standardAppearance = tb
+        if #available(iOS 15.0, *) { UITabBar.appearance().scrollEdgeAppearance = tb }
+    }
+
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         if UIDevice.current.userInterfaceIdiom == .pad { return .all }
         return AppDelegate.allowLandscape ? .allButUpsideDown : .portrait
     }
-
-    func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        // shoof://app/index.html#/… opens a screen (used by the test run)
-        if url.scheme == "shoof", let vc = window?.rootViewController as? WebVC, let f = url.fragment {
-            vc.js("location.hash=" + WebVC.jsString("#" + f))
-        }
-        return true
-    }
 }
 
-final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+/// The root: native screens on top; underneath, a tiny invisible page that only runs the data engine
+/// (provider lists, search, play addresses). Nothing of it is ever shown.
+final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegate {
     static let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0"
     private(set) var web: WKWebView!
     private let handler = SchemeHandler()
     private var reloads = 0
-    private let selfTest = UserDefaults.standard.string(forKey: "shoofTest") != nil
-
-    override func loadView() {
-        let cfg = WKWebViewConfiguration()
-        cfg.setURLSchemeHandler(handler, forURLScheme: "shoof")
-        cfg.allowsInlineMediaPlayback = true
-        cfg.mediaTypesRequiringUserActionForPlayback = []
-        let uc = WKUserContentController()
-        uc.add(WeakHandler(self), name: "shoof")
-        uc.addUserScript(WKUserScript(source: "window.__shoofVersion=" + WebVC.jsString(WebVC.version) + ";",
-                                      injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        cfg.userContentController = uc
-        let w = WKWebView(frame: .zero, configuration: cfg)
-        w.isOpaque = false
-        w.backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.043, alpha: 1)
-        w.scrollView.backgroundColor = w.backgroundColor
-        w.scrollView.contentInsetAdjustmentBehavior = .never   // the page pads itself with env(safe-area-inset-*)
-        w.allowsBackForwardNavigationGestures = true
-        w.navigationDelegate = self
-        w.uiDelegate = self
-        if #available(iOS 16.4, *) { w.isInspectable = true }
-        web = w
-        view = w
-    }
+    private var ready = false
+    private var waiting: [() -> Void] = []
+    let selfTest = UserDefaults.standard.string(forKey: "shoofTest") != nil
+    private var shown: UIViewController?
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        web.load(URLRequest(url: URL(string: "shoof://app/index.html")!))
+        view.backgroundColor = Theme.bg
+        let cfg = WKWebViewConfiguration()
+        cfg.setURLSchemeHandler(handler, forURLScheme: "shoof")
+        let uc = WKUserContentController()
+        uc.add(WeakHandler(self), name: "shoof")
+        uc.addUserScript(WKUserScript(source: "window.__shoofVersion=" + WebVC.jsString(WebVC.version) + ";", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        cfg.userContentController = uc
+        let w = WKWebView(frame: CGRect(x: 0, y: 0, width: 2, height: 2), configuration: cfg)
+        w.alpha = 0.01
+        w.isUserInteractionEnabled = false
+        w.navigationDelegate = self
+        if #available(iOS 16.4, *) { w.isInspectable = true }
+        web = w
+        view.addSubview(w)          // stays in the window (a detached page gets its timers slowed), always under the screens
+        Api.host = self
+        w.load(URLRequest(url: URL(string: "shoof://app/engine.html")!))
+        showRoot()
+        if selfTest { SelfTest.start(self) }
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    override var childForStatusBarStyle: UIViewController? { nil }
 
-    func js(_ code: String) { web.evaluateJavaScript(code, completionHandler: nil) }
+    /// first run: add a subscription; afterwards the tabs. Called again after a language change.
+    func showRoot() {
+        AppDelegate.styleBars()
+        if let old = shown { old.willMove(toParent: nil); old.view.removeFromSuperview(); old.removeFromParent() }
+        let vc: UIViewController = Accounts.list.isEmpty ? Nav(AddAccountVC(first: true)) : MainTabs()
+        addChild(vc)
+        vc.view.frame = view.bounds
+        vc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(vc.view)
+        vc.didMove(toParent: self)
+        shown = vc
+    }
+    var tabs: MainTabs? { shown as? MainTabs }
+
+    func js(_ code: String) { whenReady { [weak self] in self?.web.evaluateJavaScript(code, completionHandler: nil) } }
+    private func whenReady(_ f: @escaping () -> Void) { if ready { f() } else { waiting.append(f) } }
+
+    /// one engine request: (status, JSON text)
+    func engine(_ path: String, _ method: String, _ body: String, _ cb: @escaping (Int, String) -> Void) {
+        whenReady { [weak self] in
+            guard let w = self?.web else { cb(0, ""); return }
+            w.callAsyncJavaScript("const r = await window.__shoofEngine.call(p, m, b); return [r.status, r.text];",
+                                  arguments: ["p": path, "m": method, "b": body], in: nil, in: .page) { res in
+                switch res {
+                case .success(let v):
+                    let a = v as? [Any] ?? []
+                    let st = (a.first as? NSNumber)?.intValue ?? 0
+                    let tx = a.count > 1 ? (a[1] as? String ?? "") : ""
+                    cb(st, tx)
+                case .failure(let e):
+                    NSLog("shoof: engine call failed %@ %@", path, e.localizedDescription)
+                    cb(0, "")
+                }
+            }
+        }
+    }
     static func jsString(_ s: String) -> String {
         let d = try? JSONSerialization.data(withJSONObject: [s])
         let a = d.flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
         return String(a.dropFirst().dropLast())
     }
 
-    // links that leave the app open in Safari
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if let u = navigationAction.request.url, u.scheme == "http" || u.scheme == "https" {
-            if navigationAction.targetFrame?.isMainFrame ?? true { UIApplication.shared.open(u); decisionHandler(.cancel); return }
-        }
-        decisionHandler(.allow)
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        web.evaluateJavaScript("document.documentElement.lang=" + WebVC.jsString(L.lang) + ";" + (Api.sid.map { "window.__shoofSid=" + WebVC.jsString($0) + ";" } ?? ""), completionHandler: nil)
+        ready = true
+        let w = waiting; waiting = []
+        w.forEach { $0() }
     }
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let u = navigationAction.request.url { UIApplication.shared.open(u) }
-        return nil
-    }
-    // the web content process can die under memory pressure: reload instead of showing a blank page
+    // the engine page can die under memory pressure: load it again (the next request logs in again by itself)
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         reloads += 1
-        NSLog("shoof: web process ended (%d)", reloads)
-        if reloads <= 3 { webView.reload() }
-    }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if selfTest { js("var s=document.createElement('script');s.src='/ios-test.js';document.head.appendChild(s)") }
-    }
-
-    // alert/confirm from the page (rare) as native dialogs
-    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
-        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
-        present(a, animated: true)
-    }
-    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
-        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
-        a.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
-        present(a, animated: true)
+        NSLog("shoof: engine page ended (%d)", reloads)
+        ready = false
+        Api.sid = nil
+        webView.reload()
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
-        if cmd == "log" { NSLog("shoof: %@", (body["m"] as? String) ?? ""); return }
-        if cmd == "play", let opts = body["opts"] as? [String: Any] { openPlayer(opts) }
-        if cmd == "mv", let p = presentedViewController as? PlayerVC { p.mvReply((body["req"] as? Int) ?? 0, body["r"] as? [String: Any]) }
-        if cmd == "remind", let p = presentedViewController as? PlayerVC { p.remind((body["m"] as? String) ?? "") }
-        if cmd == "resolved", let p = presentedViewController as? PlayerVC { p.resolved((body["req"] as? Int) ?? 0, (body["n"] as? Int) ?? -1, (body["urls"] as? [String]) ?? []) }
-        if cmd == "chno", let p = presentedViewController as? PlayerVC { p.chnoReply((body["req"] as? Int) ?? 0, body["r"] as? [String: Any]) }
+        switch cmd {
+        case "log": NSLog("shoof: %@", (body["m"] as? String) ?? "")
+        case "play": if let opts = body["opts"] as? [String: Any] { openPlayer(opts) }
+        case "mv": (presentedViewController as? PlayerVC)?.mvReply((body["req"] as? Int) ?? 0, body["r"] as? [String: Any])
+        case "remind": (presentedViewController as? PlayerVC)?.remind((body["m"] as? String) ?? "")
+        case "resolved": (presentedViewController as? PlayerVC)?.resolved((body["req"] as? Int) ?? 0, (body["n"] as? Int) ?? -1, (body["urls"] as? [String]) ?? [])
+        case "chno": (presentedViewController as? PlayerVC)?.chnoReply((body["req"] as? Int) ?? 0, body["r"] as? [String: Any])
+        case "progress": Play.progress((body["k"] as? NSNumber)?.intValue ?? 0, (body["t"] as? NSNumber)?.doubleValue ?? 0, (body["d"] as? NSNumber)?.doubleValue ?? 0)
+        case "live": Play.liveAt((body["k"] as? NSNumber)?.intValue ?? 0)
+        case "intro": Play.intro((body["sec"] as? NSNumber)?.doubleValue ?? 0)
+        case "kids": Play.kids((body["sec"] as? NSNumber)?.doubleValue ?? 0, ((body["over"] as? NSNumber)?.intValue ?? 0) == 1)
+        default: break
+        }
     }
     func openPlayer(_ opts: [String: Any]) {
         if presentedViewController != nil { return }
@@ -128,9 +172,43 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
     }
 }
 
+extension Notification.Name { static let shoofPlayed = Notification.Name("shoofPlayed") }
+
 /// WKUserContentController keeps its handlers alive; this breaks the cycle
 final class WeakHandler: NSObject, WKScriptMessageHandler {
     weak var target: WKScriptMessageHandler?
     init(_ t: WKScriptMessageHandler) { target = t }
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) { target?.userContentController(c, didReceive: m) }
+}
+
+/// a navigation controller in the app's colours
+final class Nav: UINavigationController {
+    init(_ root: UIViewController) {
+        super.init(rootViewController: root)
+        navigationBar.prefersLargeTitles = false
+        view.backgroundColor = Theme.bg
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+}
+
+/// the five tabs
+final class MainTabs: UITabBarController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let make: (UIViewController, String, String) -> UIViewController = { vc, title, icon in
+            let n = Nav(vc)
+            n.tabBarItem = UITabBarItem(title: title, image: UIImage(systemName: icon), selectedImage: UIImage(systemName: icon + ".fill") ?? UIImage(systemName: icon))
+            return n
+        }
+        viewControllers = [
+            make(HomeVC(), L.t("home"), "house"),
+            make(LiveVC(), L.t("live"), "dot.radiowaves.left.and.right"),
+            make(GridVC(type: "vod"), L.t("movies"), "film"),
+            make(GridVC(type: "series"), L.t("series"), "tv"),
+            make(SettingsVC(), L.t("settings"), "gearshape")
+        ]
+        view.backgroundColor = Theme.bg
+    }
+    func select(_ k: Int) { selectedIndex = k; (selectedViewController as? UINavigationController)?.popToRootViewController(animated: false) }
 }
