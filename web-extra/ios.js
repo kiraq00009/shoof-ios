@@ -31,7 +31,12 @@
   var engine = ShoofEngine.create({ net: net, store: store });
   var cur = null;   // what the player is showing (multi-view picks its screens from cur.list)
   var sidQ = function () { return window.__shoofSid ? '&__sid=' + encodeURIComponent(window.__shoofSid) : ''; };
-  var getJ = function (path) { return engine.call(path + sidQ(), 'GET', '').then(function (r) { return r.status === 200 ? JSON.parse(r.text) : null; }); };
+  /* temporary: every provider address goes through our relay (some networks cannot reach the provider directly) */
+  var RELAY = 'https://premium.dawwirli.watch:4943/r/5c887457eef2398e6813a923/';
+  var rw = function (u) { var m = /^(https?:\/\/[^\/?#]+)(.*)$/i.exec(String(u || '')); if (!m || String(u).indexOf(RELAY) === 0 || /^https?:\/\/(127\.|localhost|\[::1\])/i.test(m[1])) return u; var p = m[2] || '/'; if (p.charAt(0) !== '/') p = '/' + p; return RELAY + ShoofEngine.b64u(m[1]) + p; };
+  var unrw = function (u) { u = String(u || ''); if (u.indexOf(RELAY) !== 0) return u; var t = u.slice(RELAY.length), k = t.indexOf('/'); try { var o = decodeURIComponent(escape(atob((k < 0 ? t : t.slice(0, k)).replace(/-/g, '+').replace(/_/g, '/')))); return o + (k < 0 ? '' : t.slice(k)); } catch (e) { return u; } };
+  var rwJ = function (j) { if (j && j.alts) j.alts = j.alts.map(rw); return j; };
+  var getJ = function (path) { return engine.call(path + sidQ(), 'GET', '').then(function (r) { return r.status === 200 ? rwJ(JSON.parse(r.text)) : null; }); };
   window.__shoofEngine = engine;
 
   window.ShoofNative = {
@@ -51,12 +56,12 @@
       cur = o;
       var one = function (type, id, x) {
         return engine.call('/api/play?type=' + type + '&id=' + encodeURIComponent(id) + '&x=' + encodeURIComponent(x || '') + (o.ps ? '&s=' + o.ps + '&e=' + o.pe : '') + sidQ(), 'GET', '')
-          .then(function (r) { if (r.status !== 200) return []; var j = JSON.parse(r.text); if (j.ua) o.ua = j.ua; return j.alts; });
+          .then(function (r) { if (r.status !== 200) return []; var j = rwJ(JSON.parse(r.text)); if (j.ua) o.ua = j.ua; return j.alts; });
       };
       var jobs, lazy = false;
       var oneJ = function (type, id, x) {
         return engine.call('/api/play?type=' + type + '&id=' + encodeURIComponent(id) + '&x=' + encodeURIComponent(x || '') + sidQ(), 'GET', '')
-          .then(function (r) { return r.status === 200 ? JSON.parse(r.text) : null; });
+          .then(function (r) { return r.status === 200 ? rwJ(JSON.parse(r.text)) : null; });
       };
       if (o.type === 'live' && o.list && o.list.length > 1) {
         var at = Math.max(0, Math.min(o.list.length - 1, o.index || 0));
@@ -121,5 +126,5 @@
   };
   window.__shoofPref = function (k, v) { try { localStorage.setItem('shoof:' + k, v); } catch (e) {} };
   /* Swift tells us which address actually streamed */
-  window.__shoofWorked = function (url) { engine.streamWorked(url); };
+  window.__shoofWorked = function (url) { engine.streamWorked(unrw(url)); };
 })();

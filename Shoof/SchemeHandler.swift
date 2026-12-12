@@ -164,6 +164,17 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
     }
 
     /* ── posters ── */
+    /* temporary: the provider is reached through our relay, as the site does (some networks cannot reach it directly) */
+    static let relayBase = "https://premium.dawwirli.watch:4943/r/5c887457eef2398e6813a923/"
+    static func relayed(_ u: URL) -> URL {
+        guard let sc = u.scheme, let h = u.host, !h.hasPrefix("127."), h != "localhost", h != "::1" else { return u }
+        let origin = sc + "://" + h + (u.port.map { ":\($0)" } ?? "")
+        let b = Data(origin.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        var rest = u.path.isEmpty ? "/" : u.path
+        if let pe = URLComponents(url: u, resolvingAgainstBaseURL: false)?.percentEncodedPath, !pe.isEmpty { rest = pe }
+        if let q = u.query { rest += "?" + q }
+        return URL(string: relayBase + b + rest) ?? u
+    }
     static func unb64u(_ s: String) -> String? {
         var b = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         while b.count % 4 != 0 { b += "=" }
@@ -174,7 +185,7 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
         guard let s = SchemeHandler.unb64u(b64), let u = URL(string: s), u.scheme == "http" || u.scheme == "https" else {
             return respond(t, 404, "image/png", Data())
         }
-        var req = URLRequest(url: u); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        var req = URLRequest(url: SchemeHandler.relayed(u)); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         images.dataTask(with: req) { d, r, _ in
             let code = (r as? HTTPURLResponse)?.statusCode ?? 0
             let type = (r as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
@@ -189,7 +200,7 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
         guard let s = SchemeHandler.unb64u(b64), let u = URL(string: s), u.scheme == "http" || u.scheme == "https" else {
             return respond(t, 400, "text/plain", Data())
         }
-        var req = URLRequest(url: u)
+        var req = URLRequest(url: SchemeHandler.relayed(u))
         // headers the engine asked for (a Stalker portal wants its MAC cookie, a box user agent and a bearer token)
         if let hb = t.request.value(forHTTPHeaderField: "X-Up-H"), let hs = SchemeHandler.unb64u(hb), let hd = hs.data(using: .utf8),
            let h = try? JSONSerialization.jsonObject(with: hd) as? [String: String] {
