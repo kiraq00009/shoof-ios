@@ -20,30 +20,38 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: Shoof-ipa, path: Shoof-unsigned.ipa, if-no-files-found: error }
   shots:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15-intel
-    timeout-minutes: 50
+    runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen && xcodegen generate && pod install
-      - name: Build for simulator
+      - name: Simulator
         run: |
-          xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath sd CODE_SIGNING_ALLOWED=NO ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO build > sim.log 2>&1 || { grep -n "error:" sim.log | head -60; exit 1; }
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')][-1])")
+          echo "UDID=$UDID" >> $GITHUB_ENV
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+      - name: Build for testing
+        run: |
+          B() { xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -configuration Debug -destination "id=$UDID" -derivedDataPath sd CODE_SIGNING_ALLOWED=NO "$@" build-for-testing > sim.log 2>&1; }
+          if B; then echo "native simulator build"; else echo "retrying as x86_64"; grep -n "error:" sim.log | head -20; B ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO || { grep -n "error:" sim.log | head -60; exit 1; }; echo "ARCHX=ARCHS=x86_64" >> $GITHUB_ENV; fi
       - name: Fake provider
         run: |
           cd ci && (node mock.js > ../mock.log 2>&1 &) && sleep 3 && curl -s "http://127.0.0.1:4901/player_api.php?username=tester&password=test123" | head -c 120; echo
+      - name: Touch test (player buttons come back, close works)
+        run: |
+          mkdir -p shots
+          xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -destination "id=$UDID" -derivedDataPath sd CODE_SIGNING_ALLOWED=NO $ARCHX test-without-building > ui.log 2>&1 && echo "UI=0" >> $GITHUB_ENV || echo "UI=1" >> $GITHUB_ENV
+          grep -E "Test Case|error|XCTAssert|passed|failed" ui.log | tail -40 | tee shots/uitest.txt
       - name: Run + screenshots
         run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')][-1])")
-          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
-          APP=$(find sd/Build/Products -name "Shoof.app" | head -1)
+          APP=$(find sd/Build/Products -name "Shoof.app" -path "*simulator*" | head -1)
           xcrun simctl install "$UDID" "$APP"
-          mkdir -p shots
           xcrun simctl launch "$UDID" app.shoof.ios -shoofTest 1
           for i in $(seq -w 1 30); do sleep 8; xcrun simctl io "$UDID" screenshot shots/s$i.png; echo "s$i $(date +%T)" >> shots/times.txt; done
           xcrun simctl spawn "$UDID" log show --last 12m --predicate 'process == "Shoof"' --style compact 2>/dev/null | grep -iE "shoof:|exception|crash|fatal" | tail -300 > shots/log.txt || true
           cp mock.log shots/ || true
-          ls -la shots
       - uses: actions/upload-artifact@v4
-        with: { name: Shoof-shots, path: shots, if-no-files-found: error }
+        if: always()
+        with: { name: Shoof-shots, path: shots, if-no-files-found: warn }
+      - name: Touch test result
+        run: test "$UI" = "0"

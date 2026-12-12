@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
  *  • settings like the website's player: speed, night sound, picture fit, sleep timer, subtitle size
  *  • live: channel list and multi-view (2–4 channels at once, as many as the account's lines)
  */
-final class PlayerVC: UIViewController {
+final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private let o: [String: Any]
     private weak var host: WebVC?
     private let player = VLCMediaPlayer()
@@ -41,6 +41,8 @@ final class PlayerVC: UIViewController {
     private var mvReq = 0
     private var testDone = false
     private var viewTap: UITapGestureRecognizer!
+    /// a clear sheet over the picture: the touches land here, never on VLC's own video view (which keeps them for itself)
+    private let catcher = UIView()
 
     private let live: Bool
     private var names: [String] = []           // channel names or episode titles
@@ -111,10 +113,22 @@ final class PlayerVC: UIViewController {
         video.frame = view.bounds; video.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(video)
         player.drawable = video
+        video.isUserInteractionEnabled = false
         buildRadio()
+        catcher.frame = view.bounds; catcher.autoresizingMask = [.flexibleWidth, .flexibleHeight]; catcher.backgroundColor = .clear
+        view.addSubview(catcher)
         buildOverlay()
         viewTap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-        view.addGestureRecognizer(viewTap)
+        viewTap.delegate = self; viewTap.cancelsTouchesInView = false
+        catcher.addGestureRecognizer(viewTap)
+        // a second way back that never needs the buttons: double tap on a side jumps 10 s, a swipe down closes
+        let dbl = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:))); dbl.numberOfTapsRequired = 2; dbl.delegate = self
+        catcher.addGestureRecognizer(dbl)
+        viewTap.require(toFail: dbl)
+        let ovTap = UITapGestureRecognizer(target: self, action: #selector(tapped)); ovTap.delegate = self; ovTap.cancelsTouchesInView = false
+        overlay.addGestureRecognizer(ovTap)       // the dimmed sheet itself: a tap on it hides the buttons again
+        let down = UISwipeGestureRecognizer(target: self, action: #selector(closeTap)); down.direction = .down; down.delegate = self
+        view.addGestureRecognizer(down)
         UIApplication.shared.isIdleTimerDisabled = true
         start(at: live ? 0 : (o["startAt"] as? Double ?? 0))
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
@@ -138,7 +152,7 @@ final class PlayerVC: UIViewController {
         view.addSubview(overlay)
         let g = overlay.safeAreaLayoutGuide
 
-        let close = UIButton(type: .system); icon(close, "xmark", 20, #selector(closeTap))
+        let close = UIButton(type: .system); icon(close, "xmark", 20, #selector(closeTap)); close.accessibilityIdentifier = "player.close"
         icon(tracksB, "captions.bubble", 20, #selector(tracksTap))
         titleL.font = .systemFont(ofSize: 18, weight: .bold); titleL.textColor = .white
         subL.font = .systemFont(ofSize: 13, weight: .medium); subL.textColor = UIColor.white.withAlphaComponent(0.7)
@@ -241,8 +255,30 @@ final class PlayerVC: UIViewController {
         else if o["episodes"] != nil { titleL.text = t; subL.text = names.indices.contains(k) ? names[k] : nil }
         else { titleL.text = t; subL.text = o["sub"] as? String }
     }
-    private func showOverlay() { overlay.isHidden = false; hideAt = Date().addingTimeInterval(4) }
-    @objc private func tapped() { if overlay.isHidden { showOverlay() } else { overlay.isHidden = true } }
+    private func showOverlay() {
+        if overlay.isHidden { overlay.alpha = 0; overlay.isHidden = false; UIView.animate(withDuration: 0.18) { self.overlay.alpha = 1 } }
+        hideAt = Date().addingTimeInterval(5)
+    }
+    private func hideOverlay() {
+        guard !overlay.isHidden else { return }
+        UIView.animate(withDuration: 0.25, animations: { self.overlay.alpha = 0 }) { _ in if self.overlay.alpha == 0 { self.overlay.isHidden = true; self.overlay.alpha = 1 } }
+    }
+    @objc private func tapped() { if overlay.isHidden || overlay.alpha < 1 { showOverlay() } else { hideOverlay() } }
+    @objc private func doubleTapped(_ g: UITapGestureRecognizer) {
+        guard !live, mv == nil else { tapped(); return }
+        let fwd = g.location(in: view).x > view.bounds.midX
+        let t = Double(player.time.intValue) / 1000, d = Double(player.media?.length.intValue ?? 0) / 1000
+        var to = t + (fwd ? 10 : -10); if d > 0 { to = min(to, d - 2) }; to = max(0, to)
+        player.time = VLCTime(int: Int32(to * 1000))
+        osd(fwd ? "» 10" : "10 «")
+    }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith o: UIGestureRecognizer) -> Bool { !(g === viewTap && o is UITapGestureRecognizer && (o as! UITapGestureRecognizer).numberOfTapsRequired == 2) }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive t: UITouch) -> Bool {
+        // the buttons, the seek bar and the lists keep their own touches
+        var v = t.view
+        while let x = v { if x is UIControl || x is UITableView { return false }; v = x.superview }
+        return true
+    }
 
     /* ── playback ── */
     private func start(at seconds: Double) {
@@ -273,7 +309,8 @@ final class PlayerVC: UIViewController {
         if mv != nil { mvTick(); return }
         if player.isPlaying { watched += 0.5 }
         if kidsLeft >= 0 && watched >= kidsLeft && !kidsOver { kidsOver = true; closeTap(); return }
-        if !overlay.isHidden, Date() > hideAt, player.isPlaying, !seeking { overlay.isHidden = true }
+        if !overlay.isHidden, Date() > hideAt, player.isPlaying, !seeking { hideOverlay() }
+        if overlay.isHidden && !player.isPlaying && worked && (player.state == .paused || player.state == .error || player.state == .stopped) { showOverlay() }
         if !tracksPicked && worked && player.isPlaying && (live || player.time.intValue > 600) { autoTracks() }
         if worked && !testDone { testHooks() }
         let st = player.state
@@ -625,7 +662,7 @@ final class PlayerVC: UIViewController {
         guard live, urls.count > 1, lineMax >= 2 else { osd(tr("حسابك يسمح بشاشة وحدة", "Your account allows one screen")); return }
         player.stop(); video.isHidden = true; spinner.stopAnimating(); hideMsg()
         mvBox.frame = view.bounds; mvBox.autoresizingMask = [.flexibleWidth, .flexibleHeight]; mvBox.backgroundColor = .black
-        view.insertSubview(mvBox, aboveSubview: video)
+        view.insertSubview(mvBox, aboveSubview: catcher)
         var slots: [Slot] = []
         for i in 0..<n {
             let s = Slot()
@@ -712,7 +749,7 @@ final class PlayerVC: UIViewController {
     }
     private func mvTick() {
         guard let m = mv else { return }
-        if !overlay.isHidden, Date() > hideAt { overlay.isHidden = true }
+        if !overlay.isHidden, Date() > hideAt { hideOverlay() }
         for s in m where !s.urls.isEmpty {
             if s.p.state == .error && s.u < s.urls.count { s.u += 1; mvPlay(s) }   // next address of that channel
             else if s.p.state == .ended { mvPlay(s) }                              // live stream dropped: reconnect

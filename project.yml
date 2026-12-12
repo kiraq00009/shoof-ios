@@ -8,7 +8,8 @@ options:
 targets:
   Shoof:
     type: application
-    scheme: {}
+    scheme:
+      testTargets: [ShoofUITests]
     platform: iOS
     sources:
       - path: Shoof
@@ -21,7 +22,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.shoof.ios
         PRODUCT_NAME: Shoof
         MARKETING_VERSION: "0.8.0"
-        CURRENT_PROJECT_VERSION: 21
+        CURRENT_PROJECT_VERSION: 22
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -46,3 +47,15 @@ targets:
           NSAllowsArbitraryLoads: true
           NSAllowsArbitraryLoadsInWebContent: true
           NSAllowsArbitraryLoadsForMedia: true
+  ShoofUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ShoofUITests]
+    dependencies:
+      - target: Shoof
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.shoof.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Shoof
+        CODE_SIGNING_ALLOWED: NO
