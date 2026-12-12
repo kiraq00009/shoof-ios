@@ -17,7 +17,7 @@
       return fetch('/_net/' + ShoofEngine.b64u(url), { signal: ctl.signal, headers: h ? { 'X-Up-H': ShoofEngine.b64u(JSON.stringify(h)) } : {} }).then(function (r) {
         var rd = r.body.getReader();
         return {
-          status: +(r.headers.get('X-Up-Status') || r.status), type: r.headers.get('X-Up-Type') || '',
+          status: +(r.headers.get('X-Up-Status') || r.status), type: r.headers.get('X-Up-Type') || '', err: r.headers.get('X-Up-Err') || '',
           cancel: function () { try { ctl.abort(); } catch (e) {} },
           body: { [Symbol.asyncIterator]: function () { return { next: function () { return rd.read(); } }; } }
         };

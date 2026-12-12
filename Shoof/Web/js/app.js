@@ -1291,7 +1291,7 @@
         go(startHash());
       }, function (x) {
         btn.disabled = false; btn.textContent = t('connect');
-        var k = 'err_' + x.code; err.textContent = t(k) !== k ? t(k, { s: (x.extra && x.extra.status) || '' }) : t('err_generic');
+        var k = 'err_' + x.code; err.textContent = (t(k) !== k ? t(k, { s: (x.extra && x.extra.status) || '' }) : t('err_generic')) + (x.extra && x.extra.why ? ' [' + x.extra.why + ']' : '');
       });
     };
     setTimeout(function () { var i = $('input[name=host]'); if (i && !S.set.tv) i.focus(); }, 80);

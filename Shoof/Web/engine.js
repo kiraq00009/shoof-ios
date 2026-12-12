@@ -237,7 +237,7 @@
             try { var d0 = new TextDecoder('utf-8'), tx = ''; for await (var c0 of r.body) { tx += d0.decode(c0, { stream: true }); if (tx.length > 30000) break; } if (WAF.test(tx)) why = 'provider_blocked'; } catch (e) {}
           }
           try { r.cancel(); } catch (e) {}
-          throw new ApiError(why === 'provider_blocked' ? 403 : 401, why);
+          throw new ApiError(why === 'provider_blocked' ? 403 : 401, why, { why: r.status === 599 && r.err ? r.err : String(r.status) });
         }
         var dec = new TextDecoder('utf-8'), out = '';
         for await (var c of r.body) out += dec.decode(c, { stream: true });
@@ -295,12 +295,12 @@
       if (!hs.length) throw new ApiError(400, 'bad_url');
       var u = str(b.user).trim(), pw = str(b.pass);
       if (!u || !pw) throw new ApiError(400, 'missing');
-      var d = null, ok = '', jsonErr = false;
+      var d = null, ok = '', jsonErr = false, whyNot = '';
       for (var k = 0; k < hs.length; k++) {
         try { d = JSON.parse(await getText(apiUrl(hs[k], u, pw))); ok = hs[k]; break; }
-        catch (e) { if (e && e.code === 'provider_blocked') throw e; jsonErr = e instanceof SyntaxError; }
+        catch (e) { if (e && e.code === 'provider_blocked') throw e; jsonErr = e instanceof SyntaxError; whyNot = (e && e.extra && e.extra.why) || (e && e.message ? String(e.message).slice(0, 40) : ''); }
       }
-      if (!d) throw jsonErr ? new ApiError(401, 'rejected') : new ApiError(502, 'unreachable');
+      if (!d) throw jsonErr ? new ApiError(401, 'rejected') : new ApiError(502, 'unreachable', whyNot ? { why: whyNot } : undefined);
       var ui = d.user_info; if (!ui || typeof ui !== 'object') throw new ApiError(401, 'rejected');
       if (str(ui.auth) === '0') throw new ApiError(401, 'rejected');
       var st = ui.status == null ? 'Active' : str(ui.status);

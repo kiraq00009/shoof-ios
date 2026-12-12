@@ -231,7 +231,7 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
             if task.response == nil {
                 // never reached the provider: answer like an unreachable host so the engine moves on
                 let r = HTTPURLResponse(url: t.request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
-                                        headerFields: ["Content-Type": "text/plain", "X-Up-Status": "599", "Cache-Control": "no-store"])!
+                                        headerFields: ["Content-Type": "text/plain", "X-Up-Status": "599", "X-Up-Err": String((error as NSError?)?.code ?? 0), "Cache-Control": "no-store"])!
                 t.didReceive(r)
             }
             t.didFinish()
