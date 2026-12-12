@@ -2,7 +2,7 @@ name: shoof-ios
 on: [push, workflow_dispatch]
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: Shoof-ipa, path: Shoof-unsigned.ipa, if-no-files-found: error }
   shots:
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
