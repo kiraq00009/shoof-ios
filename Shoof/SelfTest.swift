@@ -19,20 +19,20 @@ enum SelfTest {
         h.showRoot()
         log("vault read back=\(Vault.load().count)")
         let at: (Double, @escaping () -> Void) -> Void = { s, f in DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
-        at(12) { h.tabs?.select(2); log("tab movies") }
+        at(12) { h.tabs?.goTab(2); log("tab movies") }
         at(24) {
             let nav = h.tabs?.selectedViewController as? UINavigationController
             (nav?.topViewController as? GridVC)?.openFirst()
             log("open first film")
         }
-        at(40) { h.tabs?.select(1); log("tab live") }
+        at(40) { h.tabs?.goTab(1); log("tab live") }
         at(44) {
             Api.call("/api/search?q=ch&lang=ar") { st, j in
                 log("search status=\(st) live=\((j["live"] as? [Any])?.count ?? -1) vod=\((j["vod"] as? [Any])?.count ?? -1)")
             }
         }
         at(50) {
-            h.tabs?.select(3)
+            h.tabs?.goTab(3)
             at(3) {
                 let nav = h.tabs?.selectedViewController as? UINavigationController
                 (nav?.topViewController as? GridVC)?.openFirst()

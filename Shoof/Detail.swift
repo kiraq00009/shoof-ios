@@ -163,7 +163,7 @@ final class EpisodeCell: UITableViewCell {
 }
 
 final class SeriesVC: UITableViewController {
-    private var show: Item
+    private var sh: Item
     private var seasons: [(n: String, eps: [[String: Any]])] = []
     private var flat: [[String: Any]] = []
     private var sel = 0
@@ -173,7 +173,7 @@ final class SeriesVC: UITableViewController {
     private let plot = UILabel()
     private let seasonBar = Chips()
     private let state = StateView()
-    init(_ it: Item) { show = it; super.init(style: .plain) }
+    init(_ it: Item) { sh = it; super.init(style: .plain) }
     required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
@@ -183,7 +183,7 @@ final class SeriesVC: UITableViewController {
         tableView.contentInsetAdjustmentBehavior = .never
         tableView.register(EpisodeCell.self, forCellReuseIdentifier: EpisodeCell.id)
         tableView.rowHeight = UITableView.automaticDimension; tableView.estimatedRowHeight = 92
-        head = DetailHead(show)
+        head = DetailHead(sh)
         plot.font = Theme.font(15); plot.textColor = Theme.tx2; plot.numberOfLines = 4
         buttons.axis = .horizontal; buttons.spacing = 10
         let pad = UIStackView(arrangedSubviews: [buttons, plot]); pad.axis = .vertical; pad.spacing = 14
@@ -195,7 +195,7 @@ final class SeriesVC: UITableViewController {
         drawButtons()
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: .shoofPlayed, object: nil)
         state.loading(); tableView.backgroundView = state
-        Api.call("/api/series?id=" + Api.q(show.id)) { [weak self] st, j in
+        Api.call("/api/series?id=" + Api.q(sh.id)) { [weak self] st, j in
             guard let s = self else { return }
             if st != 200 { s.state.failed(Accounts.errorText(j)); return }
             s.state.hide()
@@ -208,7 +208,7 @@ final class SeriesVC: UITableViewController {
             }.filter { !$0.eps.isEmpty }
             s.flat = s.seasons.flatMap { $0.eps }
             if let p = j["plot"] as? String { s.plot.text = p }
-            let r = (j["r"] as? NSNumber)?.doubleValue ?? s.show.r
+            let r = (j["r"] as? NSNumber)?.doubleValue ?? s.sh.r
             s.head.fill(poster: j["poster"] as? String ?? "", back: j["back"] as? String ?? "",
                         meta: [j["year"] as? String ?? "", r > 0 ? String(format: "★ %.1f", r) : "", j["genre"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
             s.seasonBar.names = s.seasons.map { L.t("season") + " " + $0.n }
@@ -218,7 +218,7 @@ final class SeriesVC: UITableViewController {
             s.seasonBar.isHidden = s.seasons.count < 2
             s.drawButtons(); s.sizeHeader(); s.tableView.reloadData()
             if s.flat.isEmpty { s.state.empty() }
-            if SelfTest.on { NSLog("shoof: TEST series %@ seasons=%d eps=%d", s.show.n, s.seasons.count, s.flat.count) }
+            if SelfTest.on { NSLog("shoof: TEST series %@ seasons=%d eps=%d", s.sh.n, s.seasons.count, s.flat.count) }
         }
     }
     private func sizeHeader() {
@@ -235,7 +235,7 @@ final class SeriesVC: UITableViewController {
 
     /// the episode to continue: the last one played, or the one after it when it was finished
     private func resumeIndex() -> Int? {
-        guard let e = Store.list("cont").first(where: { ($0["show"] as? String) == show.id }), let id = e["id"] as? String,
+        guard let e = Store.list("cont").first(where: { ($0["show"] as? String) == sh.id }), let id = e["id"] as? String,
               let k = flat.firstIndex(where: { "\($0["id"] ?? "")" == id }) else { return nil }
         if (e["done"] as? Bool) == true { return k + 1 < flat.count ? k + 1 : nil }
         return k
@@ -249,12 +249,12 @@ final class SeriesVC: UITableViewController {
             let label = resumeIndex() == nil ? L.t("play") : L.t("resume") + " · " + L.t("season") + " \(flat[k]["se"] ?? "") · " + L.t("episode") + " \(flat[k]["e"] ?? "")"
             let b = pill(label, icon: "play.fill", filled: true)
             b.titleLabel?.adjustsFontSizeToFitWidth = true
-            b.addAction(UIAction { [weak self] _ in guard let s = self else { return }; Play.episodes(show: s.show, eps: s.flat, index: k, from: from) }, for: .touchUpInside)
+            b.addAction(UIAction { [weak self] _ in guard let s = self else { return }; Play.episodes(show: s.sh, eps: s.flat, index: k, from: from) }, for: .touchUpInside)
             buttons.addArrangedSubview(b)
         }
-        let fav = pill("", icon: Store.isFav(show) ? "heart.fill" : "heart", filled: false)
-        fav.tintColor = Store.isFav(show) ? Theme.acc : Theme.tx
-        fav.addAction(UIAction { [weak self] _ in guard let s = self else { return }; Toast.show(L.t(Store.toggleFav(s.show) ? "fav_added" : "fav_removed")); s.drawButtons() }, for: .touchUpInside)
+        let fav = pill("", icon: Store.isFav(sh) ? "heart.fill" : "heart", filled: false)
+        fav.tintColor = Store.isFav(sh) ? Theme.acc : Theme.tx
+        fav.addAction(UIAction { [weak self] _ in guard let s = self else { return }; Toast.show(L.t(Store.toggleFav(s.sh) ? "fav_added" : "fav_removed")); s.drawButtons() }, for: .touchUpInside)
         buttons.addArrangedSubview(fav)
         buttons.addArrangedSubview(UIView())
     }
@@ -267,8 +267,8 @@ final class SeriesVC: UITableViewController {
         let tt = e["t"] as? String ?? ""
         c.title.text = L.t("episode") + " \(n)" + (tt.isEmpty || tt.contains("E\(n)") ? "" : " · " + tt)
         c.sub.text = [e["d"] as? String ?? "", e["plot"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-        let img = (e["i"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? show.i
-        Img.shared.load(img, into: c.thumb, placeholder: Ph.poster(show.n, size: CGSize(width: 160, height: 90)))
+        let img = (e["i"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? sh.i
+        Img.shared.load(img, into: c.thumb, placeholder: Ph.poster(sh.n, size: CGSize(width: 160, height: 90)))
         let m = Store.epMark("ep:\(e["id"] ?? "")")
         let p = m.map { $0.d > 0 ? Float($0.t / $0.d) : 0 } ?? 0
         c.bar.isHidden = p < 0.02; c.bar.progress = p
@@ -281,7 +281,7 @@ final class SeriesVC: UITableViewController {
         guard let k = flat.firstIndex(where: { "\($0["id"] ?? "")" == "\(e["id"] ?? "")" }) else { return }
         let m = Store.epMark("ep:\(e["id"] ?? "")")
         let from = m.map { $0.t > 30 && ($0.d <= 0 || $0.t < $0.d - 90) ? $0.t : 0 } ?? 0
-        Play.episodes(show: show, eps: flat, index: k, from: from)
+        Play.episodes(show: sh, eps: flat, index: k, from: from)
     }
-    func playFirst() { if !flat.isEmpty { Play.episodes(show: show, eps: flat, index: 0, from: 0) } }
+    func playFirst() { if !flat.isEmpty { Play.episodes(show: sh, eps: flat, index: 0, from: 0) } }
 }

@@ -54,7 +54,7 @@ final class PosterCell: UICollectionViewCell {
             barFill.leadingAnchor.constraint(equalTo: bar.leadingAnchor), barFill.topAnchor.constraint(equalTo: bar.topAnchor), barFill.bottomAnchor.constraint(equalTo: bar.bottomAnchor), barW,
             badge.topAnchor.constraint(equalTo: img.topAnchor, constant: 6), badge.leadingAnchor.constraint(equalTo: img.leadingAnchor, constant: 6),
             title.topAnchor.constraint(equalTo: img.bottomAnchor, constant: 6), title.leadingAnchor.constraint(equalTo: contentView.leadingAnchor), title.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            meta.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1), meta.leadingAnchor.constraint(equalTo: contentView.leadingAnchor), meta.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
+            meta.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1), meta.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor), meta.leadingAnchor.constraint(equalTo: contentView.leadingAnchor), meta.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -204,6 +204,8 @@ func gridLayout() -> UICollectionViewCompositionalLayout {
 
 /// opens the screen of a title
 func openItem(_ it: Item, from vc: UIViewController) {
+    // an M3U list has no film / series pages: its titles are single files, played straight away
+    if Api.kind == "m3u", it.type != "live" { var m = it; m.type = "vod"; Play.movie(m); return }
     switch it.type {
     case "series": vc.navigationController?.pushViewController(SeriesVC(it), animated: true)
     case "live": Play.live([it], index: 0)

@@ -22,7 +22,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     /// colours of the system bars, and the reading direction of the chosen language
     static func styleBars() {
-        UIView.appearance().semanticContentAttribute = L.rtl ? .forceRightToLeft : .forceLeftToRight
+        // only the app's own screens follow the language direction; the player keeps its layout
+        UIView.appearance(whenContainedInInstancesOf: [Nav.self]).semanticContentAttribute = L.rtl ? .forceRightToLeft : .forceLeftToRight
+        UITabBar.appearance().semanticContentAttribute = L.rtl ? .forceRightToLeft : .forceLeftToRight
         let nb = UINavigationBarAppearance()
         nb.configureWithOpaqueBackground()
         nb.backgroundColor = Theme.bg
@@ -188,6 +190,7 @@ final class Nav: UINavigationController {
         navigationBar.prefersLargeTitles = false
         view.backgroundColor = Theme.bg
     }
+    override init(nibName: String?, bundle: Bundle?) { super.init(nibName: nibName, bundle: bundle) }
     required init?(coder: NSCoder) { fatalError() }
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 }
@@ -210,5 +213,5 @@ final class MainTabs: UITabBarController {
         ]
         view.backgroundColor = Theme.bg
     }
-    func select(_ k: Int) { selectedIndex = k; (selectedViewController as? UINavigationController)?.popToRootViewController(animated: false) }
+    func goTab(_ k: Int) { selectedIndex = k; (selectedViewController as? UINavigationController)?.popToRootViewController(animated: false) }
 }

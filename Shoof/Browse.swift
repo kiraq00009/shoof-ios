@@ -7,7 +7,7 @@ private func items(_ j: [String: Any], _ type: String) -> [Item] { ((j["items"] 
 final class HeroCell: UICollectionViewCell {
     static let id = "hero"
     private let back = UIImageView(), poster = UIImageView(), shade = CAGradientLayer()
-    private let title = UILabel(), meta = UILabel(), tag = PadLabel()
+    private let title = UILabel(), meta = UILabel(), kindTag = PadLabel()
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.layer.cornerRadius = 18; contentView.clipsToBounds = true; contentView.backgroundColor = Theme.s1
@@ -17,9 +17,9 @@ final class HeroCell: UICollectionViewCell {
         poster.layer.borderWidth = 0.5; poster.layer.borderColor = UIColor(white: 1, alpha: 0.2).cgColor
         title.font = Theme.font(22, .heavy); title.textColor = Theme.tx; title.numberOfLines = 2
         meta.font = Theme.font(13, .semibold); meta.textColor = Theme.tx2
-        tag.font = Theme.font(11, .heavy); tag.textColor = Theme.onAcc; tag.backgroundColor = Theme.acc; tag.layer.cornerRadius = 7; tag.clipsToBounds = true
-        tag.pad = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
-        [back, poster, title, meta, tag].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0) }
+        kindTag.font = Theme.font(11, .heavy); kindTag.textColor = Theme.onAcc; kindTag.backgroundColor = Theme.acc; kindTag.layer.cornerRadius = 7; kindTag.clipsToBounds = true
+        kindTag.pad = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+        [back, poster, title, meta, kindTag].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview($0) }
         contentView.layer.insertSublayer(shade, above: back.layer)
         NSLayoutConstraint.activate([
             back.topAnchor.constraint(equalTo: contentView.topAnchor), back.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
@@ -29,7 +29,7 @@ final class HeroCell: UICollectionViewCell {
             title.leadingAnchor.constraint(equalTo: poster.trailingAnchor, constant: 14), title.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
             meta.leadingAnchor.constraint(equalTo: title.leadingAnchor), meta.trailingAnchor.constraint(equalTo: title.trailingAnchor),
             meta.bottomAnchor.constraint(equalTo: poster.bottomAnchor), title.bottomAnchor.constraint(equalTo: meta.topAnchor, constant: -4),
-            tag.leadingAnchor.constraint(equalTo: title.leadingAnchor), tag.bottomAnchor.constraint(equalTo: title.topAnchor, constant: -8)
+            kindTag.leadingAnchor.constraint(equalTo: title.leadingAnchor), kindTag.bottomAnchor.constraint(equalTo: title.topAnchor, constant: -8)
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -37,7 +37,7 @@ final class HeroCell: UICollectionViewCell {
     func set(_ it: Item) {
         title.text = it.n
         meta.text = [it.y, it.r > 0 ? String(format: "★ %.1f", it.r) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
-        tag.text = it.type == "series" ? L.t("series") : L.t("movies")
+        kindTag.text = it.type == "series" ? L.t("series") : L.t("movies")
         let ph = Ph.poster(it.n)
         Img.shared.load(it.i, into: poster, placeholder: ph)
         Img.shared.load(it.i, into: back, placeholder: nil)
@@ -110,8 +110,8 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         }
         let fav = Store.favs().filter { $0.type != "live" }
         if !fav.isEmpty { R.append(Row(kind: .posters, title: L.t("fav_list"), items: Array(fav.prefix(30)))) }
-        if !vod.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_movies"), items: vod, more: { [weak self] in (self?.tabBarController as? MainTabs)?.select(2) })) }
-        if !ser.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_series"), items: ser, more: { [weak self] in (self?.tabBarController as? MainTabs)?.select(3) })) }
+        if !vod.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_movies"), items: vod, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(2) })) }
+        if !ser.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_series"), items: ser, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(3) })) }
         rows = R
         cv?.reloadData()
         if !rows.isEmpty { state.hide() }

@@ -104,6 +104,7 @@ final class PlayerVC: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.semanticContentAttribute = .forceLeftToRight   // the seek bar and controls keep their layout in every language
         view.backgroundColor = .black
         video.backgroundColor = .black
         video.frame = view.bounds; video.autoresizingMask = [.flexibleWidth, .flexibleHeight]

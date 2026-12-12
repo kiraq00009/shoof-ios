@@ -142,7 +142,7 @@ final class SettingsVC: UITableViewController {
 
     private func fmt(_ ms: Double) -> String { let f = DateFormatter(); f.dateStyle = .medium; f.locale = Locale(identifier: L.lang); return f.string(from: Date(timeIntervalSince1970: ms / 1000)) }
     private func build() {
-        var S: [(String, [Row])] = []
+        var S: [(title: String, rows: [Row])] = []
         let a = Api.account
         var info: [Row] = []
         if let p = Accounts.current { info.append(.info(L.t("playlists"), Accounts.name(p))) }
