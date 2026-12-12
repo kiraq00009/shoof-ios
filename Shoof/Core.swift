@@ -24,20 +24,38 @@ enum L {
     }()
     /// words only the native screens use (the rest come from the site)
     private static let extra: [String: [String: String]] = [
-        "en": ["acc_none": "Add your subscription to start", "accounts": "Accounts", "add": "Add", "more_eps": "Episodes", "no_net": "Could not load. Pull down to try again.",
+        "en": ["g_all": "All", "g_ar": "Arabic", "g_en": "Foreign", "g_tr": "Turkish", "g_in": "Indian", "g_as": "Asian", "g_an": "Anime", "g_kd": "Kids", "g_pf": "Platforms", "g_rm": "Ramadan", "g_gn": "Genres", "g_ot": "Other", "g_sp": "Sports", "g_nw": "News", "g_mv": "Movies & drama", "g_dc": "Documentary", "g_rl": "Religious", "g_mu": "Music", "acc_none": "Add your subscription to start", "accounts": "Accounts", "add": "Add", "more_eps": "Episodes", "no_net": "Could not load. Pull down to try again.",
                "kids_mode": "Kids mode", "kids_mode_s": "Hides adult sections and limits the daily watching time", "pin_need": "Set a PIN first",
                "all_new": "Newest", "now_on": "Now", "fav_list": "Favourites", "acc_info": "Subscription", "status": "Status", "exp_never": "No end date",
                "lang_pick": "Choose language", "merged": "Merged library", "sure_rm": "Remove this account?", "lists_upd": "Lists", "tried": "Reason",
                "rem_app": "I'll remind you at {t}", "rem_denied": "Allow notifications for Shoof in the phone settings", "sort_best": "Best match",
                "dl_none": "Nothing downloaded yet. Open a film and tap «Download», or swipe an episode to the side.", "dl_del": "Delete", "dl_retry": "Try again", "dl_q": "Waiting",
-               "dl_err": "Stopped", "dl_have": "Downloaded"],
-        "ar": ["acc_none": "ضيف اشتراكك حتى تبدي", "accounts": "الحسابات", "add": "إضافة", "more_eps": "الحلقات", "no_net": "ما انفتح. اسحب لتحت وجرّب مرّة ثانية.",
+               "dl_err": "Stopped", "dl_have": "Downloaded",
+               "party_t": "Watch with a friend", "party_new": "New room", "party_join": "Join", "party_code_ph": "6-digit room code",
+               "party_leave": "Leave the room", "party_share": "Share the code", "party_code": "Room code", "party_people": "{n} in the room",
+               "party_share_msg": "Watch with me on IPTV Easy Player Pro — room code: {c}",
+               "party_intro": "Create a room and send the code to your friend, or type the code they sent you.",
+               "party_hint": "Open any film, episode or channel: everyone in the room follows you, and pause or seek moves everyone together.",
+               "party_foot": "Each one plays from their own subscription; the room only keeps you in sync.",
+               "party_joined": "Someone joined the room", "party_synced": "Synced with the room", "party_opening": "Opening what the room is watching…",
+               "party_no_room": "No room with this code", "party_full": "The room is full", "party_err": "Could not reach the room. Try again.",
+               "party_gone": "The room ended", "party_left": "You left the room", "party_nf": "Couldn't find «{n}» in your account"],
+        "ar": ["g_all": "الكلّ", "g_ar": "عربي", "g_en": "أجنبي", "g_tr": "تركي", "g_in": "هندي", "g_as": "آسيوي", "g_an": "أنمي", "g_kd": "أطفال", "g_pf": "المنصّات", "g_rm": "رمضان", "g_gn": "تصنيفات", "g_ot": "أخرى", "g_sp": "رياضة", "g_nw": "أخبار", "g_mv": "أفلام ودراما", "g_dc": "وثائقي", "g_rl": "ديني", "g_mu": "موسيقى", "acc_none": "ضيف اشتراكك حتى تبدي", "accounts": "الحسابات", "add": "إضافة", "more_eps": "الحلقات", "no_net": "ما انفتح. اسحب لتحت وجرّب مرّة ثانية.",
                "kids_mode": "وضع الأطفال", "kids_mode_s": "يخفي أقسام الكبار ويحدّد وقت المشاهدة باليوم", "pin_need": "عيّن رمز أوّلًا",
                "all_new": "الأحدث", "now_on": "هسّه", "fav_list": "المفضّلة", "acc_info": "الاشتراك", "status": "الحالة", "exp_never": "بلا تاريخ انتهاء",
                "lang_pick": "اختار اللغة", "merged": "مكتبة مدموجة", "sure_rm": "تشيل هذا الحساب؟", "lists_upd": "القوائم", "tried": "السبب",
                "rem_app": "راح أذكّرك الساعة {t}", "rem_denied": "اسمح بإشعارات شوف من إعدادات الموبايل", "sort_best": "الأنسب",
                "dl_none": "ما نزّلت شي بعد. افتح فلم ودوس «نزّل»، أو اسحب الحلقة على الجنب.", "dl_del": "امسح", "dl_retry": "جرّب مرّة ثانية", "dl_q": "بالانتظار",
-               "dl_err": "وكف", "dl_have": "منزّل"]
+               "dl_err": "وكف", "dl_have": "منزّل",
+               "party_t": "شاهد ويّا صديق", "party_new": "غرفة جديدة", "party_join": "انضمّ", "party_code_ph": "رمز الغرفة من ٦ أرقام",
+               "party_leave": "اطلع من الغرفة", "party_share": "شارك الرمز", "party_code": "رمز الغرفة", "party_people": "{n} بالغرفة",
+               "party_share_msg": "شاهد ويّايا بـ IPTV Easy Player Pro — رمز الغرفة: {c}",
+               "party_intro": "سوّي غرفة ودزّ الرمز لصديقك، أو اكتب الرمز اللي دزّه إلك.",
+               "party_hint": "افتح أيّ فلم أو حلقة أو قناة: كلّ اللي بالغرفة يتبعونك، والإيقاف والتقديم يمشي على الكلّ.",
+               "party_foot": "كلّ واحد يشغّل من اشتراكه؛ الغرفة بس تخلّيكم متزامنين.",
+               "party_joined": "واحد انضمّ للغرفة", "party_synced": "تزامنت ويّا الغرفة", "party_opening": "دا أفتح اللي تشوفه الغرفة…",
+               "party_no_room": "ماكو غرفة بهذا الرمز", "party_full": "الغرفة مليانة", "party_err": "ما وصلت للغرفة. جرّب مرّة ثانية.",
+               "party_gone": "انتهت الغرفة", "party_left": "طلعت من الغرفة", "party_nf": "ما لگيت «{n}» بحسابك"]
     ]
     static var lang: String = {
         if let s = UserDefaults.standard.string(forKey: "lang"), all[s] != nil || s == "en" { return s }

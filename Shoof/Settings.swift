@@ -225,7 +225,7 @@ final class AddAccountVC: UIViewController, UITextFieldDelegate, UITextViewDeleg
 
 /* ═══════════ settings ═══════════ */
 final class SettingsVC: UITableViewController {
-    private enum Row { case info(String, String), account(Int), add, refresh, doctor, downloads, autoNext, lock, pin, kids, kidsLimit, language, clear, version }
+    private enum Row { case info(String, String), account(Int), add, refresh, doctor, downloads, party, autoNext, lock, pin, kids, kidsLimit, language, clear, version }
     private var sections: [(title: String, rows: [Row])] = []
     private var busy = false
     init() { super.init(style: .insetGrouped) }
@@ -245,6 +245,7 @@ final class SettingsVC: UITableViewController {
         tableView.tableHeaderView = accountCard()
         S.append((L.t("accounts"), Accounts.list.indices.map { Row.account($0) } + [.add]))
         S.append((L.t("player_set"), [.autoNext, .downloads]))
+        S.append((L.t("party_t"), [.party]))
         S.append((L.t("rf_t"), [.refresh, .doctor]))
         S.append((L.t("kids_pf"), [.lock, .pin, .kids] + (Store.kidsMode ? [.kidsLimit] : [])))
         S.append((L.t("about"), [.language, .clear, .version]))
@@ -316,6 +317,7 @@ final class SettingsVC: UITableViewController {
         switch sections[s].rows.first {
         case .refresh?: return L.t("rf_auto")
         case .autoNext?: return L.t("dl_one")
+        case .party?: return L.t("party_foot")
         case .lock?: return Store.kidsMode ? L.t("kids_pf_s") : nil
         default: return nil
         }
@@ -346,6 +348,9 @@ final class SettingsVC: UITableViewController {
         case .downloads:
             c.textLabel?.text = L.t("off_t"); c.imageView?.image = tileIcon("arrow.down.circle.fill", SettingsVC.cGreen)
             c.detailTextLabel?.text = Dl.shared.doneCount > 0 ? "\(Dl.shared.doneCount)" : ""; c.accessoryType = .disclosureIndicator
+        case .party:
+            c.textLabel?.text = L.t("party_t"); c.imageView?.image = tileIcon("person.2.fill", SettingsVC.cPurple)
+            c.detailTextLabel?.text = Party.shared.code ?? ""; c.accessoryType = .disclosureIndicator
         case .autoNext: c.imageView?.image = tileIcon("forward.end.fill", SettingsVC.cOrange); c.textLabel?.text = L.t("auto_next"); sw(Store.autoNext) { Store.autoNext = $0.isOn }
         case .lock:
             c.textLabel?.text = L.t("lock_adult"); c.imageView?.image = tileIcon("eye.slash.fill", SettingsVC.cRed)
@@ -386,6 +391,7 @@ final class SettingsVC: UITableViewController {
         switch sections[ip.section].rows[ip.row] {
         case .downloads: navigationController?.pushViewController(DlVC(), animated: true)
         case .doctor: navigationController?.pushViewController(DoctorVC(), animated: true)
+        case .party: navigationController?.pushViewController(PartyVC(), animated: true)
         case .account(let k):
             let p = Accounts.list[k]
             let sheet = UIAlertController(title: Accounts.name(p), message: nil, preferredStyle: .actionSheet)

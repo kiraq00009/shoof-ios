@@ -12,6 +12,9 @@ import UniformTypeIdentifiers
  *  • live: channel list and multi-view (2–4 channels at once, as many as the account's lines)
  */
 final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
+    /// the open player (watch-together reaches it here)
+    static weak var current: PlayerVC?
+    private var partyMute = false              // a channel the room asked for is still being resolved
     private let o: [String: Any]
     private weak var host: WebVC?
     private let player = VLCMediaPlayer()
@@ -131,7 +134,10 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let down = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:))); down.delegate = self; down.cancelsTouchesInView = false
         view.addGestureRecognizer(down)
         UIApplication.shared.isIdleTimerDisabled = true
-        start(at: live ? 0 : (o["startAt"] as? Double ?? 0))
+        PlayerVC.current = self
+        let at0 = live ? 0 : (o["startAt"] as? Double ?? 0)
+        start(at: at0)
+        Party.shared.opened(self, at: at0)      // watch-together: tell the room
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
     }
 
@@ -272,6 +278,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         var to = t + (fwd ? 10 : -10); if d > 0 { to = min(to, d - 2) }; to = max(0, to)
         player.time = VLCTime(int: Int32(to * 1000))
         osd(fwd ? "» 10" : "10 «")
+        Party.shared.user(self, pos: to)
     }
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith o: UIGestureRecognizer) -> Bool { !(g === viewTap && o is UITapGestureRecognizer && (o as! UITapGestureRecognizer).numberOfTapsRequired == 2) }
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive t: UITouch) -> Bool {
@@ -287,7 +294,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         guard let u = URL(string: urls[k][alt]) else { return fail() }
         hideMsg(); spinner.startAnimating()
         let m = VLCMedia(url: u)
-        m.addOption(":network-caching=" + (live ? "2500" : "1500"))
+        m.addOption(":network-caching=" + (live ? "1500" : "800"))
         m.addOption(":http-user-agent=" + playerUA)
         m.addOption(":http-reconnect")
         if seconds > 5 { m.addOption(":start-time=\(Int(seconds))") }
@@ -325,6 +332,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
             if let u = urls[k].indices.contains(alt) ? urls[k][alt] : nil {
                 host?.js("window.__shoofWorked&&window.__shoofWorked(" + WebVC.jsString(u) + ")")
             }
+            Party.shared.playerReady(self)
         }
         switch st {
         case .playing:
@@ -382,6 +390,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         if urls[n].isEmpty && live {   // a portal link is fetched when the channel is chosen
             resolveReq += 1; spinner.startAnimating()
             if n != k { titleL.text = names.indices.contains(n) ? names[n] : titleL.text }
+            partyMute = Party.shared.quiet
             host?.js("window.__shoofResolve&&window.__shoofResolve(\(resolveReq),\(n))"); return
         }
         report(force: true)
@@ -392,6 +401,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         start(at: 0)
         if live { host?.js("window.__shoofLive&&window.__shoofLive(\(k))") }
         showOverlay()
+        if partyMute || Party.shared.quiet { partyMute = false } else { Party.shared.opened(self, at: 0) }
     }
 
     /* ── buttons ── */
@@ -401,9 +411,10 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let name = was ? "play.fill" : "pause.fill"
         playB.setImage(UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .semibold)), for: .normal)
         showOverlay()
+        Party.shared.user(self, paused: was)
     }
-    @objc private func backTap() { player.jumpBackward(15); showOverlay() }
-    @objc private func fwdTap() { player.jumpForward(15); showOverlay() }
+    @objc private func backTap() { let to = max(0, currentSeconds() - 15); player.jumpBackward(15); showOverlay(); Party.shared.user(self, pos: to) }
+    @objc private func fwdTap() { let to = currentSeconds() + 15; player.jumpForward(15); showOverlay(); Party.shared.user(self, pos: to) }
     @objc private func prevTap() { go(live ? (k - 1 + urls.count) % urls.count : max(0, k - 1)) }
     @objc private func nextTap() { go(live ? (k + 1) % urls.count : min(urls.count - 1, k + 1)) }
     @objc private func retryTap() { alt = 0; start(at: currentSeconds()) }
@@ -414,6 +425,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
             let from = currentSeconds(), to = Double(d) * Double(slider.value)
             player.time = VLCTime(int: Int32(to))
             seekFrom = from; seekTo = to / 1000; seekAt = Date()   // maybe the viewer skipping the intro: learnt if they keep watching
+            Party.shared.user(self, pos: to / 1000)
         }
         seeking = false; showOverlay()
     }
@@ -744,7 +756,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private func mvPlay(_ s: Slot) {
         guard s.urls.indices.contains(s.u), let u = URL(string: s.urls[s.u]) else { s.label.text = tr("تعذّر التشغيل", "Can't play"); return }
         let media = VLCMedia(url: u)
-        media.addOption(":network-caching=2500"); media.addOption(":http-user-agent=" + playerUA); media.addOption(":http-reconnect")
+        media.addOption(":network-caching=1500"); media.addOption(":http-user-agent=" + playerUA); media.addOption(":http-reconnect")
         s.p.media = media; s.p.play()
         s.p.audio?.isMuted = mv?.firstIndex(where: { $0 === s }) != mvFocus
     }
@@ -859,6 +871,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         introDone = true; introB.isHidden = true
         player.time = VLCTime(int: Int32(to * 1000))
         if introAt <= 0 { seekFrom = ts; seekTo = to; seekAt = Date() }   // a guess: kept if they watch on
+        Party.shared.user(self, pos: to)
     }
     @objc private func nextGoTap() { nextState = 0; nextBox.isHidden = true; if k + 1 < urls.count { go(k + 1) } }
     @objc private func nextNoTap() { nextState = 2; nextBox.isHidden = true }
@@ -869,7 +882,9 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let d = g.translation(in: view), v = g.velocity(in: view)
         if d.y > 70 && abs(d.x) < d.y && (d.y > 160 || v.y > 300) { if SelfTest.on { SelfTest.log("ui: drag down closes") }; closeTap() }
     }
-    @objc private func closeTap() {
+    @objc private func closeTap() { close(then: nil) }
+    private func close(then: (() -> Void)?) {
+        if PlayerVC.current === self { PlayerVC.current = nil }
         report(force: true)
         if kidsLeft >= 0 || watched > 0 { host?.js("window.__shoofKids&&window.__shoofKids(\(Int(watched)),\(kidsOver ? 1 : 0))"); watched = 0 }
         timer?.invalidate(); timer = nil
@@ -880,7 +895,10 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         UIApplication.shared.isIdleTimerDisabled = false
         AppDelegate.allowLandscape = false
         let h = host
-        dismiss(animated: true) { h?.setNeedsUpdateOfSupportedInterfaceOrientationsIfAvailable(); PlayerVC.rotateBack(h) }
+        dismiss(animated: true) {
+            h?.setNeedsUpdateOfSupportedInterfaceOrientationsIfAvailable(); PlayerVC.rotateBack(h)
+            if let f = then { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { f() } }
+        }
     }
 
     /* ── orientation ── */
@@ -946,5 +964,80 @@ extension PlayerVC: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let u = urls.first else { return }
         loadSub(u)
+    }
+}
+
+/* ── watch-together: what the room needs from the player ── */
+extension PlayerVC {
+    var partyLive: Bool { live }
+    var partyReady: Bool { worked }
+    var partyTime: Double { currentSeconds() }
+    var partyPaused: Bool { worked && !player.isPlaying }
+    /// what is playing, in the room's shape: {t, id, x, n, sub, show, sn, se, e, po, ph}
+    var partyItem: [String: Any]? {
+        guard mv == nil else { return nil }
+        let t = o["type"] as? String ?? ""
+        let title = o["title"] as? String ?? ""
+        var it: [String: Any] = ["t": t, "ph": Party.myPH, "po": Play.poster]
+        switch t {
+        case "live":
+            guard ids.indices.contains(k) else { return nil }
+            it["id"] = ids[k]; it["n"] = names.indices.contains(k) ? names[k] : title
+        case "vod":
+            it["id"] = Party.str(o["id"]); it["x"] = Party.str(o["x"]); it["n"] = title; it["sub"] = o["sub"] as? String ?? ""
+        case "ep":
+            it["n"] = title; it["sn"] = title; it["show"] = Party.str(o["showId"])
+            if let E = o["episodes"] as? [[String: Any]], E.indices.contains(k) {
+                let e = E[k]
+                it["id"] = Party.str(e["id"]); it["x"] = Party.str(e["x"])
+                it["se"] = Party.num(e["se"]); it["e"] = Party.num(e["e"])
+                it["sub"] = names.indices.contains(k) ? names[k] : ""
+            } else {
+                it["id"] = Party.str(o["id"]); it["x"] = Party.str(o["x"]); it["sub"] = o["sub"] as? String ?? ""
+                it["se"] = Party.num(o["se"]); it["e"] = Party.num(o["e"])
+            }
+        default: return nil
+        }
+        return it
+    }
+    var partyKey: String { partyItem.map { Party.key($0) } ?? "" }
+    func partySeek(_ s: Double) {
+        guard !live, mv == nil else { return }
+        let d = Double(player.media?.length.intValue ?? 0) / 1000
+        var to = max(0, s)
+        if d > 10 { to = min(to, d - 5) }      // a stale room must not run past the end
+        to = min(to, 1_000_000)
+        player.time = VLCTime(int: Int32(to * 1000))
+    }
+    func partySetPaused(_ p: Bool) {
+        guard !live, mv == nil else { return }
+        if p { if player.isPlaying { player.pause() } } else if !player.isPlaying { player.play() }
+        playB.setImage(UIImage(systemName: p ? "play.fill" : "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .semibold)), for: .normal)
+        showOverlay()
+    }
+    /// another episode of the open show (by id on the same server, else by season / episode)
+    func partyGoEpisode(id: String, se: Int, e: Int, sameServer: Bool) -> Bool {
+        guard mv == nil, let E = o["episodes"] as? [[String: Any]] else { return false }
+        var i: Int? = nil
+        if sameServer && !id.isEmpty { i = E.firstIndex { Party.str($0["id"]) == id } }
+        if i == nil && (se > 0 || e > 0) { i = E.firstIndex { Party.num($0["se"]) == se && Party.num($0["e"]) == e } }
+        guard let n = i, urls.indices.contains(n) else { return false }
+        if n != k { go(n) }
+        return true
+    }
+    /// another channel of the open list
+    func partyGoChannel(id: String, name: String, sameServer: Bool) -> Bool {
+        guard live, mv == nil else { return false }
+        var i: Int? = nil
+        if sameServer && !id.isEmpty { i = ids.firstIndex(of: id) }
+        if i == nil { let w = Party.norm(name); if !w.isEmpty { i = names.firstIndex { Party.norm($0) == w } } }
+        guard let n = i, urls.indices.contains(n) else { return false }
+        if n != k { go(n) }
+        return true
+    }
+    /// closes the player (and anything shown over it), then runs `then`
+    func partyClose(_ then: @escaping () -> Void) {
+        if let pv = presentedViewController { pv.dismiss(animated: false) { [weak self] in self?.partyClose(then) }; return }
+        close(then: then)
     }
 }

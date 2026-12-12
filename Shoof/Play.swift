@@ -11,6 +11,12 @@ enum Play {
         var list: [Item] = []
     }
     private static var ctx: Ctx?
+    /// poster of what is playing (watch-together): a plain address, not the engine's /img/ form
+    static var poster: String {
+        let s = ctx?.single?.i ?? ctx?.show?.i ?? ""
+        if s.hasPrefix("/img/"), let d = SchemeHandler.unb64u(String(s.dropFirst(5))) { return d }
+        return s
+    }
 
     static func movie(_ it: Item, from: Double = 0) {
         if let e = Dl.shared.done("vod:" + it.id) { local(e, from: from); return }
@@ -62,6 +68,7 @@ enum Play {
                                 "urls": [[Dl.shared.fileURL(e).absoluteString]],
                                 "tx": ["intro": L.t("skip_intro"), "next": L.t("next_ep"), "nextIn": L.t("next_in", ["n": "%d"]), "cancel": L.t("cancel"), "over": L.t("kids_over")]]
         if isEp, let sh = ctx?.show { o["showId"] = sh.id; o["intro"] = Store.intro(sh.id) }
+        if isEp { o["se"] = e["se"] ?? 0; o["e"] = e["e"] ?? 0 }   // for watch-together
         Api.host?.openPlayer(o)
     }
     static func epLabel(_ e: [String: Any]) -> String {

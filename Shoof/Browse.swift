@@ -193,6 +193,9 @@ final class GridVC: UIViewController, UICollectionViewDataSource, UICollectionVi
     private var list: [Item] = []
     private var total = 0, loadingMore = false, token = 0
     private let chips = Chips()
+    private let kinds = Chips()
+    private lazy var bar: UIStackView = { let b = UIStackView(arrangedSubviews: [kinds, chips]); b.axis = .vertical; kinds.isHidden = true; return b }()
+    private var kindLists: [[(id: String, name: String)]] = []
     private var cv: UICollectionView!
     private let state = StateView()
     init(type: String) { self.type = type; super.init(nibName: nil, bundle: nil) }
@@ -203,20 +206,21 @@ final class GridVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         view.backgroundColor = Theme.bg
         navigationItem.title = L.t(type == "vod" ? "movies" : "series")
         navigationItem.rightBarButtonItem = searchButton(self)
-        chips.translatesAutoresizingMaskIntoConstraints = false
+        bar.translatesAutoresizingMaskIntoConstraints = false
         cv = UICollectionView(frame: .zero, collectionViewLayout: gridLayout())
         cv.backgroundColor = Theme.bg; cv.translatesAutoresizingMaskIntoConstraints = false
         cv.register(PosterCell.self, forCellWithReuseIdentifier: PosterCell.id)
         cv.dataSource = self; cv.delegate = self
         state.translatesAutoresizingMaskIntoConstraints = false
         state.onRetry = { [weak self] in self?.loadCats() }
-        [chips, cv, state].forEach { view.addSubview($0) }
+        [bar, cv, state].forEach { view.addSubview($0) }
         NSLayoutConstraint.activate([
-            chips.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), chips.leadingAnchor.constraint(equalTo: view.leadingAnchor), chips.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            cv.topAnchor.constraint(equalTo: chips.bottomAnchor), cv.leadingAnchor.constraint(equalTo: view.leadingAnchor), cv.trailingAnchor.constraint(equalTo: view.trailingAnchor), cv.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            state.topAnchor.constraint(equalTo: chips.bottomAnchor), state.leadingAnchor.constraint(equalTo: view.leadingAnchor), state.trailingAnchor.constraint(equalTo: view.trailingAnchor), state.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), bar.leadingAnchor.constraint(equalTo: view.leadingAnchor), bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            cv.topAnchor.constraint(equalTo: bar.bottomAnchor), cv.leadingAnchor.constraint(equalTo: view.leadingAnchor), cv.trailingAnchor.constraint(equalTo: view.trailingAnchor), cv.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            state.topAnchor.constraint(equalTo: bar.bottomAnchor), state.leadingAnchor.constraint(equalTo: view.leadingAnchor), state.trailingAnchor.constraint(equalTo: view.trailingAnchor), state.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         chips.onPick = { [weak self] k in self?.pick = k; self?.loadList() }
+        kinds.onPick = { [weak self] g in guard let s = self else { return }; s.cats = s.kindLists[g]; s.pick = 0; s.chips.names = s.cats.map { $0.name }; s.chips.selected = 0; s.loadList() }
         loadCats()
     }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); cv?.reloadData() }
@@ -235,10 +239,22 @@ final class GridVC: UIViewController, UICollectionViewDataSource, UICollectionVi
                 if lock && isAdult(n) { continue }
                 C.append(("\(c["id"] ?? "")", n))
             }
-            s.cats = C; s.pick = 0
-            s.chips.names = C.map { $0.name }; s.chips.selected = 0
-            s.loadList()
+            s.setKinds(s.type, C, 0)
         }
+    }
+    /// the whole list stays the first kind; the others only when the account has many sections of several kinds
+    private func setKinds(_ type: String, _ all: [(id: String, name: String)], _ first: Int) {
+        let real = all.filter { !$0.id.isEmpty && $0.id != "~fav" }
+        let g = (Store.kidsMode || real.count < 12) ? [] : Groups.of(type, real)
+        kindLists = [all] + g.map { $0.cats }
+        kinds.names = [L.t("g_all") + "  \(real.count)"] + g.map { L.t("g_" + $0.key) + "  \($0.cats.count)" }
+        kinds.isHidden = g.count < 2
+        var k = 0
+        if type == "live", L.lang == "ar", Store.favs("live").isEmpty, let i = g.firstIndex(where: { $0.key == "ar" }) { k = i + 1 }
+        kinds.selected = k
+        cats = kindLists[k]; pick = k == 0 ? min(first, max(0, cats.count - 1)) : 0
+        chips.names = cats.map { $0.name }; chips.selected = pick
+        loadList()
     }
     private func loadList() {
         token += 1; let my = token
@@ -324,6 +340,9 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
     private var list: [Item] = []
     private var total = 0, loadingMore = false, token = 0
     private let chips = Chips()
+    private let kinds = Chips()
+    private lazy var bar: UIStackView = { let b = UIStackView(arrangedSubviews: [kinds, chips]); b.axis = .vertical; kinds.isHidden = true; return b }()
+    private var kindLists: [[(id: String, name: String)]] = []
     private let table = UITableView(frame: .zero, style: .plain)
     private let state = StateView()
 
@@ -335,14 +354,15 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         table.backgroundColor = Theme.bg; table.separatorColor = Theme.line; table.rowHeight = UITableView.automaticDimension; table.estimatedRowHeight = 64
         table.register(ChannelCell.self, forCellReuseIdentifier: ChannelCell.id)
         table.dataSource = self; table.delegate = self
-        [chips, table, state].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
+        [bar, table, state].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
         NSLayoutConstraint.activate([
-            chips.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), chips.leadingAnchor.constraint(equalTo: view.leadingAnchor), chips.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            table.topAnchor.constraint(equalTo: chips.bottomAnchor), table.leadingAnchor.constraint(equalTo: view.leadingAnchor), table.trailingAnchor.constraint(equalTo: view.trailingAnchor), table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            state.topAnchor.constraint(equalTo: chips.bottomAnchor), state.leadingAnchor.constraint(equalTo: view.leadingAnchor), state.trailingAnchor.constraint(equalTo: view.trailingAnchor), state.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor), bar.leadingAnchor.constraint(equalTo: view.leadingAnchor), bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            table.topAnchor.constraint(equalTo: bar.bottomAnchor), table.leadingAnchor.constraint(equalTo: view.leadingAnchor), table.trailingAnchor.constraint(equalTo: view.trailingAnchor), table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            state.topAnchor.constraint(equalTo: bar.bottomAnchor), state.leadingAnchor.constraint(equalTo: view.leadingAnchor), state.trailingAnchor.constraint(equalTo: view.trailingAnchor), state.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         state.onRetry = { [weak self] in self?.loadCats() }
         chips.onPick = { [weak self] k in self?.pick = k; self?.loadList() }
+        kinds.onPick = { [weak self] g in guard let s = self else { return }; s.cats = s.kindLists[g]; s.pick = 0; s.chips.names = s.cats.map { $0.name }; s.chips.selected = 0; s.loadList() }
         loadCats()
     }
     private var pickFav: Bool { pick < cats.count && cats[pick].id == "~fav" }
@@ -360,11 +380,22 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
                 C.append(("\(c["id"] ?? "")", n))
             }
             if C.count == 1 { C.append(("", L.t("all"))) }   // a list without categories
-            s.cats = C
-            s.pick = Store.favs("live").isEmpty && C.count > 1 ? 1 : 0
-            s.chips.names = C.map { $0.name }; s.chips.selected = s.pick
-            s.loadList()
+            s.setKinds("live", C, Store.favs("live").isEmpty && C.count > 1 ? 1 : 0)
         }
+    }
+    /// the whole list stays the first kind; the others only when the account has many sections of several kinds
+    private func setKinds(_ type: String, _ all: [(id: String, name: String)], _ first: Int) {
+        let real = all.filter { !$0.id.isEmpty && $0.id != "~fav" }
+        let g = (Store.kidsMode || real.count < 12) ? [] : Groups.of(type, real)
+        kindLists = [all] + g.map { $0.cats }
+        kinds.names = [L.t("g_all") + "  \(real.count)"] + g.map { L.t("g_" + $0.key) + "  \($0.cats.count)" }
+        kinds.isHidden = g.count < 2
+        var k = 0
+        if type == "live", L.lang == "ar", Store.favs("live").isEmpty, let i = g.firstIndex(where: { $0.key == "ar" }) { k = i + 1 }
+        kinds.selected = k
+        cats = kindLists[k]; pick = k == 0 ? min(first, max(0, cats.count - 1)) : 0
+        chips.names = cats.map { $0.name }; chips.selected = pick
+        loadList()
     }
     private func loadList() {
         token += 1; let my = token
@@ -553,5 +584,46 @@ final class SearchVC: UIViewController, UISearchBarDelegate, UITableViewDataSour
         t.deselectRow(at: ip, animated: true)
         let it = res[ip.section].items[ip.row]
         if it.type == "live" { Play.live(res[ip.section].items, index: ip.row) } else { openItem(it, from: self) }
+    }
+}
+
+/* ═══════════ section groups: a short bar of kinds (Arabic, foreign, Turkish…) instead of one long strip of sections ═══════════ */
+enum Groups {
+    private static func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: [.caseInsensitive]) }
+    private static let vod: [(String, NSRegularExpression)] = [
+        ("ar", rx("(عرب|مصر|خليج|سعود|شام|مغرب|عراق|arab|egypt|gulf|levant|shami|maghreb|iraq|khaleej)")),
+        ("en", rx("(أجنبي|english|foreign|hollywood|\\bEN\\b|usa|\\bUK\\b)")),
+        ("tr", rx("(تركي|turk)")),
+        ("in", rx("(هندي|india|bollywood|tamil|telugu|panjabi|punjabi|تاميل|تيلجو|بنجابي|malayalam|مالايالام|pakist|باكستان)")),
+        ("as", rx("(آسيوي|اسيوي|كوري|ياباني|صيني|تايلاند|فلبين|asian|korea|japan|china|chinese|thai|k-drama)")),
+        ("an", rx("(أنمي|انمي|anime)")),
+        ("kd", rx("(أطفال|اطفال|كرتون|kids|cartoon|family|disney|ديزني)")),
+        ("pf", rx("(netflix|نتفلكس|نتفليكس|shahid|شاهد|hbo|apple|أبل|amazon|prime|أمازون|osn|شاشة|shasha|starz|paramount|hulu)")),
+        ("rm", rx("(رمضان|ramadan)")),
+        ("gn", rx("(أكشن|اكشن|إثارة|جريمة|رعب|كوميد|دراما|رومان|خيال|حرب|وثائق|برامج|مسرح|action|thriller|crime|horror|comedy|drama|romance|sci-?fi|war|docs?\\b|documentar|shows|plays)"))]
+    private static let live: [(String, NSRegularExpression)] = [
+        ("sp", rx("(sport|رياض|bein|ssc|alkass|kass|alwan|thmanyah|dazn|espn|eurosport|bundesliga|premier|liga|f1\\b|ufc|wwe|deportes|tnt sport|sky sport)")),
+        ("nw", rx("(news|أخبار|اخبار|aljazeera|jazeera|notizie|nachrichten|noticias|cnn|bbc news)")),
+        ("kd", rx("(kids|أطفال|اطفال|cartoon|baby|kinder|bambini|infantil|spacetoon|majed|المجد)")),
+        ("mv", rx("(cinema|movie|film|kino|osn|rotana|mbc|shahid|starz|netflix|drama|series|peliculas|سينما|أفلام|دراما)")),
+        ("dc", rx("(document|doku|discovery|nat ?geo|وثائق|learn)")),
+        ("rl", rx("(islam|quran|قرآن|القرآن|religion|christian|دين|إسلام)")),
+        ("mu", rx("(music|musica|tarab|طرب|أغاني|اغاني|spotify)"))]
+    private static let arab = rx("([\\u0600-\\u06FF]|^\\s*(AR|ARAB|SA|KSA|AE|UAE|EG|IQ|KW|QA|BH|OM|JO|LB|SY|PS|YE|LY|TN|DZ|MA|SD)\\b)")
+    private static func m(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+
+    typealias Cat = (id: String, name: String)
+    /// the kinds in this list of sections, each with its sections; kinds with none are left out
+    static func of(_ type: String, _ cats: [Cat]) -> [(key: String, cats: [Cat])] {
+        var out: [(key: String, cats: [Cat])] = []
+        if type == "live" {
+            out.append(("ar", cats.filter { m(arab, $0.name) }))
+            for (k, r) in live { out.append((k, cats.filter { m(r, $0.name) })) }
+        } else {
+            for (k, r) in vod { out.append((k, cats.filter { m(r, $0.name) })) }
+            out[0] = ("ar", out[0].cats.filter { !m(vod[2].1, $0.name) && !m(vod[3].1, $0.name) })
+            out.append(("ot", cats.filter { c in !vod.contains { m($0.1, c.name) } }))
+        }
+        return out.filter { !$0.cats.isEmpty }
     }
 }
