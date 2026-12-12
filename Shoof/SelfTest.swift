@@ -31,6 +31,10 @@ enum SelfTest {
     }
     static func run(_ h: WebVC) {
         let at: (Double, @escaping () -> Void) -> Void = { s, f in DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
+        // the new screens, shown over the tour for one screenshot each: welcome, «whose screen?»
+        at(0.5) { let w = Nav(AddAccountVC(first: true)); w.modalPresentationStyle = .fullScreen; h.present(w, animated: false); log("welcome shown") }
+        at(9) { h.dismiss(animated: false) { let p = Nav(ProfilesVC()); p.modalPresentationStyle = .fullScreen; h.present(p, animated: false); log("profiles shown") } }
+        at(17.5) { h.dismiss(animated: false) }
         at(15) { h.tabs?.goTab(2); log("tab movies") }
         at(40) {
             let nav = h.tabs?.selectedViewController as? UINavigationController
@@ -52,6 +56,7 @@ enum SelfTest {
             }
         }
         at(130) { h.tabs?.goTab(4); log("tab settings") }
+        at(137) { (h.tabs?.selectedViewController as? UINavigationController)?.pushViewController(DoctorVC(), animated: false); log("doctor") }
         at(150) {
             log("playing mkv episode 9021 (2 audio eng/ara + subs ara/eng) from 22s")
             let o: [String: Any] = [

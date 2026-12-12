@@ -73,6 +73,7 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         state.frame = view.bounds; state.autoresizingMask = [.flexibleWidth, .flexibleHeight]; state.onRetry = { [weak self] in self?.reload() }
         view.addSubview(state)
         NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: .shoofPlayed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: Dl.changed, object: nil)
         reload()
     }
     override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); rebuild() }
@@ -114,6 +115,18 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         }
         let fav = Store.favs().filter { $0.type != "live" }
         if !fav.isEmpty { R.append(Row(kind: .posters, title: L.t("fav_list"), items: Array(fav.prefix(30)))) }
+        // what is on the phone: watchable without internet (a show appears once, for all its episodes)
+        var seen = Set<String>(), dls: [Item] = []
+        for e in Dl.shared.list where (e["st"] as? String) == "done" {
+            if (e["type"] as? String) == "ep" {
+                guard let sh = (e["show"] as? [String: Any]).flatMap({ Item($0, type: "series") }), !seen.contains("s" + sh.id) else { continue }
+                seen.insert("s" + sh.id); dls.append(sh)
+            } else {
+                var it = Item(type: "vod", id: e["id"] as? String ?? "", n: e["n"] as? String ?? ""); it.i = e["i"] as? String ?? ""; it.x = "\(e["x"] ?? "")"
+                dls.append(it)
+            }
+        }
+        if !dls.isEmpty { R.append(Row(kind: .posters, title: "⬇ " + L.t("off_t"), items: dls, more: { [weak self] in self?.navigationController?.pushViewController(DlVC(), animated: true) })) }
         if !vod.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_movies"), items: vod, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(2) })) }
         if !ser.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_series"), items: ser, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(3) })) }
         rows = R

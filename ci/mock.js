@@ -71,12 +71,14 @@ function livePlaylist() {
     for (let k = 0; k < 5; k++) { const n = (seq + k) % segCount; s += '#EXTINF:2.0,\nseg/' + String(n).padStart(3, '0') + '.ts\n'; }
     return s;
 }
+process.on('uncaughtException', e => console.error('mock error (kept running):', e && e.message));
 function sendFile(req, res, fp, type) {
     fs.stat(fp, (e, st) => {
         if (e) { res.writeHead(404, { 'Content-Type': 'text/html' }); return res.end('<html>404</html>'); }
         const r = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
         if (r) {
-            const a = r[1] ? Number(r[1]) : 0, b = r[2] ? Number(r[2]) : st.size - 1;
+            const a = r[1] ? Number(r[1]) : 0, b = Math.min(r[2] ? Number(r[2]) : st.size - 1, st.size - 1);
+            if (a > b) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
             res.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${a}-${b}/${st.size}`, 'Content-Length': b - a + 1, 'Accept-Ranges': 'bytes' });
             return fs.createReadStream(fp, { start: a, end: b }).pipe(res);
         }

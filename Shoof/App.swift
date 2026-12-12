@@ -106,7 +106,10 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
     func showRoot() {
         AppDelegate.styleBars()
         if let old = shown { old.willMove(toParent: nil); old.view.removeFromSuperview(); old.removeFromParent() }
-        let vc: UIViewController = Accounts.list.isEmpty ? Nav(AddAccountVC(first: true)) : MainTabs()
+        // no account: the welcome; two or more: «whose screen?» once per launch; otherwise straight in
+        let vc: UIViewController = Accounts.list.isEmpty ? Nav(AddAccountVC(first: true))
+            : (Accounts.list.count > 1 && !ProfilesVC.picked) ? Nav(ProfilesVC()) : MainTabs()
+        if vc is MainTabs { ProfilesVC.picked = true }
         addChild(vc)
         vc.view.frame = view.bounds
         vc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -117,6 +120,15 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
     var tabs: MainTabs? { shown as? MainTabs }
 
     func js(_ code: String) { whenReady { [weak self] in self?.web.evaluateJavaScript(code, completionHandler: nil) } }
+    /// a provider's whole message → {host, user, pass, m3u, mac} (the engine reads it, in any language)
+    func parseCreds(_ text: String, _ cb: @escaping ([String: String]) -> Void) {
+        whenReady { [weak self] in
+            self?.web.evaluateJavaScript("window.__shoofParse ? window.__shoofParse(" + WebVC.jsString(text) + ") : '{}'") { r, _ in
+                let o = (r as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: String] } ?? [:]
+                cb(o)
+            }
+        }
+    }
     private func whenReady(_ f: @escaping () -> Void) { if ready { f() } else { waiting.append(f) } }
 
     /// one engine request: (status, JSON text)

@@ -1010,6 +1010,49 @@
     return { call: call, streamWorked: streamWorked, b64u: b64u };
   }
 
-  var api = { create: create, b64u: b64u };
+  /* a provider's whole message (link, or «username: …» lines in any language) → {host, user, pass, m3u, mac}; same reader as the web page */
+  function parseCreds(txt) {
+    var out = {}, s = String(txt || '').replace(/\r/g, '');
+    var urlRe = /(https?:\/\/[^\s"'<>]+)/ig, m, urls = [];
+    while ((m = urlRe.exec(s))) urls.push(m[1].replace(/[),.;]+$/, ''));
+    urls.some(function (u) {
+      var q = u.match(/^(https?:\/\/[^\/?#\s]+)\/(?:get|player_api|xmltv|panel_api)\.php\?(.*)$/i);
+      if (!q) return false;
+      var p = {}; q[2].split('&').forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) { try { p[kv.slice(0, i).toLowerCase()] = decodeURIComponent(kv.slice(i + 1)); } catch (x) { p[kv.slice(0, i).toLowerCase()] = kv.slice(i + 1); } } });
+      if (p.username && p.password) { out.host = q[1]; out.user = p.username; out.pass = p.password; out.m3u = u; return true; }
+      return false;
+    });
+    var mac = s.match(/\b([0-9A-F]{2}[:-]){5}[0-9A-F]{2}\b/i);
+    if (mac) out.mac = mac[0].toUpperCase().replace(/-/g, ':');
+    var LB = {
+      host: /^(?:url|host|server|server ?url|portal(?: ?url)?|dns|domain|link|adresse?|address|sunucu|servidor|servidor url|serveur|сервер|хост|ссылка|رابط(?: السيرفر| البوابة)?|السيرفر|سيرفر|الخادم|خادم|الهوست|هوست|العنوان|عنوان(?: السيرفر)?|الدومين|دومين|البوابة|بوابة|پورتال|سرور|آدرس)$/i,
+      user: /^(?:user(?: ?name)?|login|usuario|nome de usu[aá]rio|usu[aá]rio|kullan[ıi]c[ıi](?: ad[ıi])?|benutzer(?:name)?|utilisateur|nom d'utilisateur|identifiant|логин|пользователь|اسم المستخدم|المستخدم|مستخدم|يوزر(?: نيم)?|اليوزر|الاسم|نام کاربری|کاربر)$/i,
+      pass: /^(?:pass(?:word)?|pwd|contrase[nñ]a|senha|[şs]ifre|passwort|kennwort|mot de passe|пароль|كلمة المرور|كلمة السر|كلمه المرور|كلمه السر|الباسورد|باسورد|الباس|الرمز|رمز(?: الدخول)?|رمز عبور|پسورد)$/i,
+      mac: /^(?:mac(?: ?address)?|mac ?adresi|عنوان الماك|الماك|ماك)$/i
+    };
+    s.split('\n').forEach(function (line) {
+      var t = line.replace(/^[^0-9A-Za-z\u00C0-\u024F\u0600-\u06FF\u0400-\u04FF]+/, '').trim();
+      var mm = t.match(/^(.{2,30}?)\s*(?:[:=：➜➡→>|»\-–—]+\s*)+(.+)$/);
+      if (!mm) return;
+      var lab = mm[1].replace(/[^0-9A-Za-z\u00C0-\u024F\u0600-\u06FF\u0400-\u04FF' ]/g, '').trim(), val = mm[2].trim().replace(/^[`"'«]+|[`"'»]+$/g, '');
+      if (!val) return;
+      for (var k in LB) if (LB[k].test(lab)) {
+        if (k === 'host' && !out.host) out.host = val.split(/\s/)[0];
+        else if (k === 'user' && !out.user) out.user = val.split(/\s/)[0];
+        else if (k === 'pass' && !out.pass) out.pass = val.split(/\s/)[0];
+        else if (k === 'mac' && !out.mac) out.mac = val.toUpperCase().replace(/-/g, ':');
+        break;
+      }
+    });
+    if (!out.host && urls.length) out.host = urls[0];
+    if (out.host) {
+      if (!/^https?:\/\//i.test(out.host)) out.host = 'http://' + out.host;
+      if (!out.mac) out.host = out.host.replace(/\/(?:get|player_api|xmltv)\.php.*$/i, '').replace(/\/+$/, '');
+    }
+    if (out.mac && !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(out.mac)) delete out.mac;
+    return out;
+  }
+  var api = { create: create, b64u: b64u, parseCreds: parseCreds };
+  if (typeof window !== 'undefined') window.__shoofParse = function (t) { return JSON.stringify(parseCreds(t)); };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.ShoofEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
