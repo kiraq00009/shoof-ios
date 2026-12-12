@@ -52,8 +52,15 @@ enum Play {
         o["autoNext"] = Store.autoNext
         o["kl"] = Store.kidsLeft()
         o["tx"] = ["intro": L.t("skip_intro"), "next": L.t("next_ep"), "nextIn": L.t("next_in", ["n": "%d"]), "cancel": L.t("cancel"), "over": L.t("kids_over")]
+        send(o)
+    }
+    /// hands the options to the engine page; logs in first when the engine has no session yet (the addresses need one)
+    static func send(_ o: [String: Any]) {
         guard let d = try? JSONSerialization.data(withJSONObject: o), let j = String(data: d, encoding: .utf8) else { return }
-        Api.host?.js("window.ShoofNative.play(" + WebVC.jsString(j) + ")")
+        let fire = { Api.host?.js("window.ShoofNative.play(" + WebVC.jsString(j) + ")") }
+        if Api.sid != nil { fire(); return }
+        guard let pl = Accounts.current else { return }
+        Api.ensureLogin(pl) { ok, j2 in if ok { fire() } else { Toast.show(Accounts.errorText(j2)) } }
     }
 
     /* ── what the player reports ── */

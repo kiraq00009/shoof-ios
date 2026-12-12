@@ -40,16 +40,8 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           mkdir -p shots
           xcrun simctl launch "$UDID" app.shoof.ios -shoofTest 1
-          sleep 10; xcrun simctl io "$UDID" screenshot shots/1home.png
-          sleep 12; xcrun simctl io "$UDID" screenshot shots/2movies.png
-          sleep 16; xcrun simctl io "$UDID" screenshot shots/3film.png
-          sleep 10; xcrun simctl io "$UDID" screenshot shots/4live.png
-          sleep 12; xcrun simctl io "$UDID" screenshot shots/5series.png
-          sleep 10; xcrun simctl io "$UDID" screenshot shots/6player.png
-          sleep 15; xcrun simctl io "$UDID" screenshot shots/7player.png
-          sleep 15; xcrun simctl io "$UDID" screenshot shots/8multi.png
-          sleep 12; xcrun simctl io "$UDID" screenshot shots/9multi.png
-          xcrun simctl spawn "$UDID" log show --last 6m --predicate 'process == "Shoof"' --style compact 2>/dev/null | grep -iE "shoof:|error|exception|crash" | tail -80 > shots/log.txt || true
+          for i in $(seq -w 1 26); do sleep 7; xcrun simctl io "$UDID" screenshot shots/s$i.png; done
+          xcrun simctl spawn "$UDID" log show --last 8m --predicate 'process == "Shoof"' --style compact 2>/dev/null | grep -iE "shoof:|error|exception|crash" | tail -80 > shots/log.txt || true
           cp mock.log shots/ || true
           ls -la shots
       - uses: actions/upload-artifact@v4

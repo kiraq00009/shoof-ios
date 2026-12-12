@@ -66,6 +66,7 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
     private var waiting: [() -> Void] = []
     let selfTest = UserDefaults.standard.string(forKey: "shoofTest") != nil
     private var shown: UIViewController?
+    private var loadStart = Date()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -76,14 +77,16 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
         uc.add(WeakHandler(self), name: "shoof")
         uc.addUserScript(WKUserScript(source: "window.__shoofVersion=" + WebVC.jsString(WebVC.version) + ";", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         cfg.userContentController = uc
-        let w = WKWebView(frame: CGRect(x: 0, y: 0, width: 2, height: 2), configuration: cfg)
-        w.alpha = 0.01
+        let w = WKWebView(frame: view.bounds, configuration: cfg)
+        w.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        w.isOpaque = false; w.backgroundColor = Theme.bg
         w.isUserInteractionEnabled = false
         w.navigationDelegate = self
         if #available(iOS 16.4, *) { w.isInspectable = true }
         web = w
-        view.addSubview(w)          // stays in the window (a detached page gets its timers slowed), always under the screens
+        view.insertSubview(w, at: 0)   // a real, screen-sized page (a tiny or faded one gets slowed down by the system), always under the screens
         Api.host = self
+        loadStart = Date()
         w.load(URLRequest(url: URL(string: "shoof://app/engine.html")!))
         showRoot()
         if selfTest { SelfTest.start(self) }
@@ -137,6 +140,7 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         web.evaluateJavaScript("document.documentElement.lang=" + WebVC.jsString(L.lang) + ";" + (Api.sid.map { "window.__shoofSid=" + WebVC.jsString($0) + ";" } ?? ""), completionHandler: nil)
         ready = true
+        NSLog("shoof: engine page loaded in %.1fs", Date().timeIntervalSince(loadStart))
         let w = waiting; waiting = []
         w.forEach { $0() }
     }
