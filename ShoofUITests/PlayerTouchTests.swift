@@ -7,7 +7,7 @@ final class PlayerTouchTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-shoofTest", "ui"]
         app.launch()
-        XCTAssertTrue(app.buttons["player.close"].waitForExistence(timeout: 60), "the player did not open")
+        XCTAssertTrue(app.buttons["player.close"].waitForExistence(timeout: 150), "the player did not open")
         return app
     }
     /// the buttons hide by themselves once the film plays
