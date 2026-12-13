@@ -1,7 +1,7 @@
 import UIKit
 
-private func okItem(_ it: Item) -> Bool { !(Store.kidsMode || Store.lockAdult) || !isAdult(it.n) }
-private func items(_ j: [String: Any], _ type: String) -> [Item] { ((j["items"] as? [[String: Any]]) ?? []).compactMap { Item($0, type: type) }.filter(okItem) }
+func okItem(_ it: Item) -> Bool { !(Store.kidsMode || Store.lockAdult) || !isAdult(it.n) }
+func items(_ j: [String: Any], _ type: String) -> [Item] { ((j["items"] as? [[String: Any]]) ?? []).compactMap { Item($0, type: type) }.filter(okItem) }
 
 /* ═══════════ home: featured, continue watching, favourites, newest ═══════════ */
 final class HeroCell: UICollectionViewCell {
@@ -52,6 +52,9 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
     private let state = StateView()
     private var hero: [Item] = [], vod: [Item] = [], ser: [Item] = []
     private var err: String?
+    private var followed = false
+    private let emptyWrap = UIScrollView()      // the provider sent nothing at all: said plainly, with the ways out
+    private let emptyBox = UIStackView()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -72,35 +75,103 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         view.addSubview(cv)
         state.frame = view.bounds; state.autoresizingMask = [.flexibleWidth, .flexibleHeight]; state.onRetry = { [weak self] in self?.reload() }
         view.addSubview(state)
+        buildEmpty()
         NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: .shoofPlayed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: Dl.changed, object: nil)
         reload()
     }
-    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); rebuild() }
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if !emptyWrap.isHidden { reload() } else { rebuild() }     // after a refresh in settings the list may be back
+    }
 
     @objc func reload() {
+        emptyWrap.isHidden = true
         if rows.isEmpty { state.loading() }
         err = nil
+        var vodOk = false, serOk = false, raw = 0
+        let count: ([String: Any]) -> Int = { j in ((j["items"] as? [Any]) ?? []).count + ((j["total"] as? NSNumber)?.intValue ?? 0) }
         let g = DispatchGroup()
         g.enter(); Api.call("/api/hero?lang=" + L.lang) { [weak self] st, j in
             self?.hero = ((j["items"] as? [[String: Any]]) ?? []).compactMap { h in (h["it"] as? [String: Any]).flatMap { Item($0, type: h["t"] as? String ?? "vod") } }.filter(okItem)
             if st != 200 { self?.err = Accounts.errorText(j) }
             g.leave()
         }
-        g.enter(); Api.call("/api/items?type=vod&off=0&lim=30") { [weak self] st, j in self?.vod = items(j, "vod"); if st != 200 { self?.err = Accounts.errorText(j) }; g.leave() }
-        g.enter(); Api.call("/api/items?type=series&off=0&lim=30") { [weak self] st, j in self?.ser = items(j, "series"); g.leave() }
+        g.enter(); Api.call("/api/items?type=vod&off=0&lim=30") { [weak self] st, j in
+            self?.vod = items(j, "vod")
+            if st != 200 { self?.err = Accounts.errorText(j) } else { vodOk = true; raw += count(j) }
+            g.leave()
+        }
+        g.enter(); Api.call("/api/items?type=series&off=0&lim=30") { [weak self] st, j in
+            self?.ser = items(j, "series")
+            if st == 200 { serOk = true; raw += count(j) }
+            g.leave()
+        }
         g.notify(queue: .main) { [weak self] in
             guard let s = self else { return }
             s.cv.refreshControl?.endRefreshing()
-            s.rebuild()
-            if s.rows.isEmpty { if let e = s.err { s.state.failed(e) } else { s.state.empty() } } else { s.state.hide() }
             if SelfTest.on { NSLog("shoof: TEST home hero=%d vod=%d series=%d", s.hero.count, s.vod.count, s.ser.count) }
+            // no films, no series, and (asked last, once) no channels: the provider's list is empty
+            if vodOk && serOk && raw == 0 && !Store.kidsMode && Store.d.object(forKey: "lastLive:" + (Store.cur ?? "x")) == nil {
+                Api.call("/api/items?type=live&off=0&lim=1") { [weak self] st, j in
+                    guard let s = self else { return }
+                    if st == 200 && ((j["items"] as? [Any]) ?? []).isEmpty && ((j["total"] as? NSNumber)?.intValue ?? 0) == 0 { s.providerEmpty() } else { s.shown() }
+                }
+            } else { s.shown() }
         }
+    }
+    private func shown() {
+        rebuild()
+        if rows.isEmpty { if let e = err { state.failed(e) } else { state.empty() } } else { state.hide() }
+        // new episodes (every 6 h) and the auto-downloads (every hour), once the page is there; one show at a time
+        if !followed {
+            followed = true
+            Follow.home { [weak self] in guard let s = self, s.emptyWrap.isHidden else { return }; s.rebuild() }
+        }
+    }
+    private func buildEmpty() {
+        emptyWrap.frame = view.bounds; emptyWrap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        emptyWrap.backgroundColor = Theme.bg; emptyWrap.isHidden = true; emptyWrap.alwaysBounceVertical = true
+        view.addSubview(emptyWrap)
+        emptyBox.axis = .vertical; emptyBox.alignment = .center; emptyBox.spacing = 12
+        emptyBox.translatesAutoresizingMaskIntoConstraints = false
+        emptyWrap.addSubview(emptyBox)
+        let icon = UIImageView(image: UIImage(systemName: "tray", withConfiguration: UIImage.SymbolConfiguration(pointSize: 44, weight: .semibold)))
+        icon.tintColor = Theme.acc
+        let t = UILabel(); t.text = L.t("le_t"); t.font = Theme.font(22, .heavy); t.textColor = Theme.tx; t.numberOfLines = 0; t.textAlignment = .center
+        let sub = UILabel(); sub.text = L.t("le_s"); sub.font = Theme.font(15); sub.textColor = Theme.tx2; sub.numberOfLines = 0; sub.textAlignment = .center
+        let sw = pill(L.t("le_switch"), icon: "person.2", filled: true)
+        sw.accessibilityIdentifier = "home.empty.switch"
+        sw.addAction(UIAction { [weak self] _ in (self?.tabBarController as? MainTabs)?.goTab(4) }, for: .touchUpInside)
+        let rt = pill(L.t("retry"), icon: "arrow.clockwise", filled: false)
+        rt.addAction(UIAction { [weak self] _ in self?.reload() }, for: .touchUpInside)
+        let bs = UIStackView(arrangedSubviews: [sw, rt]); bs.axis = .horizontal; bs.spacing = 10
+        [icon, t, sub, bs].forEach { emptyBox.addArrangedSubview($0) }
+        emptyBox.setCustomSpacing(22, after: sub)
+        NSLayoutConstraint.activate([
+            emptyBox.leadingAnchor.constraint(equalTo: emptyWrap.frameLayoutGuide.leadingAnchor, constant: 28),
+            emptyBox.trailingAnchor.constraint(equalTo: emptyWrap.frameLayoutGuide.trailingAnchor, constant: -28),
+            emptyBox.topAnchor.constraint(greaterThanOrEqualTo: emptyWrap.contentLayoutGuide.topAnchor, constant: 20),
+            emptyBox.bottomAnchor.constraint(lessThanOrEqualTo: emptyWrap.contentLayoutGuide.bottomAnchor, constant: -20),
+            emptyBox.centerYAnchor.constraint(equalTo: emptyWrap.frameLayoutGuide.centerYAnchor).withPriority(.defaultLow),
+            emptyWrap.contentLayoutGuide.heightAnchor.constraint(greaterThanOrEqualTo: emptyWrap.frameLayoutGuide.heightAnchor)
+        ])
+    }
+    private func providerEmpty() {
+        state.hide()
+        rows = []; cv.reloadData()
+        emptyWrap.isHidden = false
+        view.bringSubviewToFront(emptyWrap)
     }
 
     @objc private func rebuild() {
         var R: [Row] = []
         if !hero.isEmpty { R.append(Row(kind: .hero, title: "", items: Array(hero.prefix(10)))) }
+        // new episodes of the shows being watched or in the list (the row goes once the show is opened)
+        if Api.kind != "m3u" && !Store.kidsMode {
+            let f = NewEps.fresh()
+            if !f.isEmpty { R.append(Row(kind: .posters, title: L.t("ne_t"), items: f.map { $0.it }, sub: f.map { e -> String? in e.n == 1 ? L.t("ne_one") : L.t("ne_n", ["n": "\(e.n)"]) })) }
+        }
         let cont = Store.continueList().prefix(20)
         if !cont.isEmpty {
             var r = Row(kind: .posters, title: L.t("continue_watching"), items: [])

@@ -892,6 +892,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         mv?.forEach { $0.p.stop() }; mv = nil
         player.stop()
         if (o["local"] as? Bool) != true { Dl.shared.release() }
+        Sdl.closed(o["showId"] as? String ?? "")      // auto-download: the show just watched moves on, once the player is gone
         UIApplication.shared.isIdleTimerDisabled = false
         AppDelegate.allowLandscape = false
         let h = host

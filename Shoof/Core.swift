@@ -29,7 +29,7 @@ enum L {
                "all_new": "Newest", "now_on": "Now", "fav_list": "Favourites", "acc_info": "Subscription", "status": "Status", "exp_never": "No end date",
                "lang_pick": "Choose language", "merged": "Merged library", "sure_rm": "Remove this account?", "lists_upd": "Lists", "tried": "Reason",
                "rem_app": "I'll remind you at {t}", "rem_denied": "Allow notifications for Shoof in the phone settings", "sort_best": "Best match",
-               "dl_none": "Nothing downloaded yet. Open a film and tap «Download», or swipe an episode to the side.", "dl_del": "Delete", "dl_retry": "Try again", "dl_q": "Waiting",
+               "dl_none": "Nothing downloaded yet. Open a film or a show and tap «Download».", "dl_del": "Delete", "dl_retry": "Try again", "dl_q": "Waiting",
                "dl_err": "Stopped", "dl_have": "Downloaded",
                "party_t": "Watch with a friend", "party_new": "New room", "party_join": "Join", "party_code_ph": "6-digit room code",
                "party_leave": "Leave the room", "party_share": "Share the code", "party_code": "Room code", "party_people": "{n} in the room",
@@ -45,7 +45,7 @@ enum L {
                "all_new": "الأحدث", "now_on": "هسّه", "fav_list": "المفضّلة", "acc_info": "الاشتراك", "status": "الحالة", "exp_never": "بلا تاريخ انتهاء",
                "lang_pick": "اختار اللغة", "merged": "مكتبة مدموجة", "sure_rm": "تشيل هذا الحساب؟", "lists_upd": "القوائم", "tried": "السبب",
                "rem_app": "راح أذكّرك الساعة {t}", "rem_denied": "اسمح بإشعارات شوف من إعدادات الموبايل", "sort_best": "الأنسب",
-               "dl_none": "ما نزّلت شي بعد. افتح فلم ودوس «نزّل»، أو اسحب الحلقة على الجنب.", "dl_del": "امسح", "dl_retry": "جرّب مرّة ثانية", "dl_q": "بالانتظار",
+               "dl_none": "ما نزّلت شي بعد. افتح فلم أو مسلسل ودوس «نزّل».", "dl_del": "امسح", "dl_retry": "جرّب مرّة ثانية", "dl_q": "بالانتظار",
                "dl_err": "وكف", "dl_have": "منزّل",
                "party_t": "شاهد ويّا صديق", "party_new": "غرفة جديدة", "party_join": "انضمّ", "party_code_ph": "رمز الغرفة من ٦ أرقام",
                "party_leave": "اطلع من الغرفة", "party_share": "شارك الرمز", "party_code": "رمز الغرفة", "party_people": "{n} بالغرفة",
@@ -141,6 +141,12 @@ enum Store {
     private static func k(_ s: String) -> String { s + ":" + (cur ?? "x") }
     static func list(_ name: String) -> [[String: Any]] { d.array(forKey: k(name)) as? [[String: Any]] ?? [] }
     static func setList(_ name: String, _ v: [[String: Any]]) { d.set(v, forKey: k(name)) }
+    /// a small per-account map (plist values only: strings, numbers)
+    static func obj(_ name: String) -> [String: [String: Any]] { d.dictionary(forKey: k(name)) as? [String: [String: Any]] ?? [:] }
+    static func setObj(_ name: String, _ v: [String: [String: Any]]) { d.set(v, forKey: k(name)) }
+    /// a per-account time mark (seconds since 1970)
+    static func stamp(_ name: String) -> Double { d.double(forKey: k(name)) }
+    static func setStamp(_ name: String, _ v: Double) { d.set(v, forKey: k(name)) }
 
     // favourites: films, series and channels
     static func isFav(_ it: Item) -> Bool { list("fav").contains { ($0["type"] as? String) == it.type && "\($0["id"] ?? "")" == it.id } }

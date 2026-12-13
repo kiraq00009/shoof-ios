@@ -45,10 +45,24 @@ final class Dl: NSObject, URLSessionDownloadDelegate {
     func film(_ it: Item) {
         add(["key": "vod:" + it.id, "type": "vod", "id": it.id, "x": it.x, "n": it.n, "sub": it.y, "i": it.i]) { _ in }
     }
-    func episode(_ sh: Item, _ e: [String: Any], done: @escaping (Bool) -> Void = { _ in }) {
+    func episode(_ sh: Item, _ e: [String: Any], quiet: Bool = false, done: @escaping (Bool) -> Void = { _ in }) {
         let id = "\(e["id"] ?? "")"
         add(["key": "ep:" + id, "type": "ep", "id": id, "x": e["x"] ?? "", "n": sh.n, "sub": Play.epLabel(e), "i": sh.i, "show": sh.dict,
-             "se": e["se"] ?? 0, "e": e["e"] ?? 0, "t": e["t"] ?? ""], done: done)
+             "se": e["se"] ?? 0, "e": e["e"] ?? 0, "t": e["t"] ?? ""], quiet: quiet, done: done)
+    }
+    /// queues the episodes not kept yet, quietly, one after another; tells back how many went in
+    func queueEps(_ sh: Item, _ eps: [[String: Any]], done: @escaping (Int) -> Void) {
+        let fresh = eps.filter { e in
+            if "\(e["x"] ?? "")".lowercased() == "m3u8" { return false }
+            guard let d = entry("ep:\(e["id"] ?? "")") else { return true }
+            return (d["st"] as? String) == "err"
+        }
+        var n = 0
+        func next(_ i: Int) {
+            if i >= fresh.count { done(n); return }
+            episode(sh, fresh[i], quiet: true) { ok in if ok { n += 1 }; next(i + 1) }
+        }
+        next(0)
     }
     func season(_ sh: Item, _ eps: [[String: Any]]) {
         let fresh = eps.filter { entry("ep:\($0["id"] ?? "")") == nil }
@@ -58,15 +72,18 @@ final class Dl: NSObject, URLSessionDownloadDelegate {
         next(0)
     }
     /// asks the engine for the file's address, then queues it
-    private func add(_ e0: [String: Any], done: @escaping (Bool) -> Void) {
+    private func add(_ e0: [String: Any], quiet: Bool = false, done: @escaping (Bool) -> Void) {
         let key = e0["key"] as? String ?? ""
         if let old = entry(key) { if (old["st"] as? String) != "err" { done(true); return }; list.removeAll { ($0["key"] as? String) == key } }
         let t = (e0["type"] as? String) == "vod" ? "vod" : "ep"
         Api.call("/api/play?type=\(t)&id=" + Api.q(e0["id"] as? String ?? "") + "&x=" + Api.q("\(e0["x"] ?? "")")) { [weak self] st, j in
-            guard let s = self else { return }
+            guard let s = self else { done(false); return }
             let url = ((j["alts"] as? [String])?.first).flatMap { $0.isEmpty ? nil : $0 } ?? (j["url"] as? String ?? "")
-            if st != 200 || url.isEmpty { Toast.show(L.t("dl_fail")); done(false); return }
-            if url.range(of: ".m3u8", options: .caseInsensitive) != nil { Toast.show(L.t("dl_hls")); done(false); return }
+            if st != 200 || url.isEmpty { if !quiet { Toast.show(L.t("dl_fail")) }; done(false); return }
+            if url.range(of: ".m3u8", options: .caseInsensitive) != nil { if !quiet { Toast.show(L.t("dl_hls")) }; done(false); return }
+            // queued meanwhile by another tap
+            if let now = s.entry(key), (now["st"] as? String) != "err" { done(true); return }
+            s.list.removeAll { ($0["key"] as? String) == key }
             let ext = ["mp4", "mkv", "avi", "mov", "m4v", "ts", "webm"].first { url.lowercased().contains("." + $0) } ?? "mp4"
             var e = e0
             e["url"] = url; e["ua"] = j["ua"] as? String ?? ""; e["file"] = key.replacingOccurrences(of: ":", with: "_").replacingOccurrences(of: "~", with: "_") + "." + ext
@@ -158,9 +175,10 @@ final class Dl: NSObject, URLSessionDownloadDelegate {
     }
 }
 
-/* ═══════════ «my downloads» ═══════════ */
+/* ═══════════ «my downloads»: the shows that download themselves, then what is kept on the phone ═══════════ */
 final class DlVC: UITableViewController {
     private var rows: [[String: Any]] = []
+    private var auto: [Item] = []
     private let state = StateView()
     init() { super.init(style: .insetGrouped) }
     required init?(coder: NSCoder) { fatalError() }
@@ -171,14 +189,51 @@ final class DlVC: UITableViewController {
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: Dl.changed, object: nil)
         reload()
     }
+    override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); reload() }
     @objc private func reload() {
         rows = Dl.shared.list.sorted { (($0["at"] as? NSNumber)?.doubleValue ?? 0) > (($1["at"] as? NSNumber)?.doubleValue ?? 0) }
+        auto = Sdl.shows()
         tableView.reloadData()
-        if rows.isEmpty { state.empty(L.t("dl_none")); tableView.backgroundView = state } else { tableView.backgroundView = nil }
+        if rows.isEmpty && auto.isEmpty { state.empty(L.t("dl_none")); tableView.backgroundView = state } else { tableView.backgroundView = nil }
     }
-    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { rows.count }
-    override func tableView(_ t: UITableView, titleForFooterInSection s: Int) -> String? { Dl.shared.pending > 0 ? L.t("dl_one") : nil }
+    private var empty: Bool { rows.isEmpty && auto.isEmpty }
+    override func numberOfSections(in t: UITableView) -> Int { empty ? 0 : 2 }
+    override func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int {
+        if empty { return 0 }
+        return s == 0 ? max(1, auto.count) : max(1, rows.count)
+    }
+    override func tableView(_ t: UITableView, titleForHeaderInSection s: Int) -> String? {
+        if empty { return nil }
+        return s == 0 ? L.t("sdl_t") : L.t("off_t")
+    }
+    override func tableView(_ t: UITableView, titleForFooterInSection s: Int) -> String? { s == 1 && Dl.shared.pending > 0 ? L.t("dl_one") : nil }
+    private func note(_ s: String) -> UITableViewCell {
+        let c = UITableViewCell(style: .default, reuseIdentifier: nil)
+        c.backgroundColor = Theme.s1; c.selectionStyle = .none
+        c.textLabel?.text = s; c.textLabel?.textColor = Theme.tx3; c.textLabel?.font = Theme.font(13); c.textLabel?.numberOfLines = 0
+        return c
+    }
     override func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
+        if ip.section == 0 {
+            guard ip.row < auto.count else { return note(L.t("sdl_none")) }
+            let sh = auto[ip.row]
+            let c = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            c.backgroundColor = Theme.s1
+            c.textLabel?.text = sh.n; c.textLabel?.textColor = Theme.tx; c.textLabel?.font = Theme.font(15, .semibold); c.textLabel?.numberOfLines = 1
+            c.detailTextLabel?.text = L.t("sdl_keep"); c.detailTextLabel?.textColor = Theme.acc; c.detailTextLabel?.numberOfLines = 1
+            c.imageView?.image = Ph.poster(sh.n, size: CGSize(width: 40, height: 60))
+            c.imageView?.contentMode = .scaleAspectFill; c.imageView?.clipsToBounds = true; c.imageView?.layer.cornerRadius = 6
+            if let iv = c.imageView { Img.shared.load(sh.i, into: iv, placeholder: iv.image) }
+            let stop = pill(L.t("sdl_stop"), icon: nil, filled: false)
+            stop.titleLabel?.font = Theme.font(13, .bold)
+            stop.contentEdgeInsets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
+            stop.accessibilityIdentifier = "sdl.stop"
+            stop.addAction(UIAction { [weak self] _ in Sdl.set(sh, false); Toast.show(L.t("sdl_off")); self?.reload() }, for: .touchUpInside)
+            stop.sizeToFit()
+            c.accessoryView = stop
+            return c
+        }
+        guard ip.row < rows.count else { return note(L.t("dl_none")) }
         let e = rows[ip.row]
         let c = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         c.backgroundColor = Theme.s1
@@ -199,6 +254,11 @@ final class DlVC: UITableViewController {
     }
     override func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {
         t.deselectRow(at: ip, animated: true)
+        if ip.section == 0 {
+            guard ip.row < auto.count else { return }
+            openItem(auto[ip.row], from: self); return
+        }
+        guard ip.row < rows.count else { return }
         let e = rows[ip.row]
         switch e["st"] as? String ?? "" {
         case "done": Play.local(e)
@@ -207,6 +267,7 @@ final class DlVC: UITableViewController {
         }
     }
     override func tableView(_ t: UITableView, trailingSwipeActionsConfigurationForRowAt ip: IndexPath) -> UISwipeActionsConfiguration? {
+        guard ip.section == 1, ip.row < rows.count else { return nil }
         let key = rows[ip.row]["key"] as? String ?? ""
         let a = UIContextualAction(style: .destructive, title: L.t("dl_del")) { _, _, ok in Dl.shared.remove(key); ok(true) }
         return UISwipeActionsConfiguration(actions: [a])
