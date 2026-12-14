@@ -303,11 +303,15 @@ enum Accounts {
     }
     static func save() { Vault.save(list) }
     static func body(_ p: [String: Any]) -> [String: Any] {
+        var b: [String: Any]
         switch p["kind"] as? String ?? "xtream" {
-        case "m3u": return ["kind": "m3u", "url": p["url"] ?? "", "ua": p["ua"] ?? ""]
-        case "stalker": return ["kind": "stalker", "portal": p["host"] ?? "", "mac": p["mac"] ?? ""]
-        default: return ["kind": "xtream", "host": p["host"] ?? "", "alts": p["alts"] ?? [], "user": p["user"] ?? "", "pass": p["pass"] ?? "", "ua": p["ua"] ?? ""]
+        case "m3u": b = ["kind": "m3u", "url": p["url"] ?? "", "ua": p["ua"] ?? ""]
+        case "stalker": b = ["kind": "stalker", "portal": p["host"] ?? "", "mac": p["mac"] ?? ""]
+        default: b = ["kind": "xtream", "host": p["host"] ?? "", "alts": p["alts"] ?? [], "user": p["user"] ?? "", "pass": p["pass"] ?? "", "ua": p["ua"] ?? ""]
         }
+        // the playlist's own programme guide (XMLTV), as the website sends it at login
+        if let g = p["epg"] as? String, !g.isEmpty { b["epg"] = g; b["epgOff"] = (p["epgOff"] as? NSNumber)?.intValue ?? 0 }
+        return b
     }
     /// logs the engine in with this account (a merged library logs in each part, then joins them)
     static func login(_ p: [String: Any], _ cb: @escaping (Bool, [String: Any]) -> Void) {

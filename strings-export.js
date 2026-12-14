@@ -17,5 +17,8 @@ for (const l of I.list()) {
   for (const k of keys) { const v = I.t(k); if (v !== k) d[k] = v; }
   out[l.code] = d;
 }
-fs.writeFileSync(path.join(__dirname, 'Shoof', 'strings.json'), JSON.stringify(out));
+// keep the app-only keys (ap_*, ip_*, lv_*, xg_* …) that the site doesn't have: never wipe them
+const sf = path.join(__dirname, 'Shoof', 'strings.json');
+if (fs.existsSync(sf)) { const old = JSON.parse(fs.readFileSync(sf, 'utf8')); for (const l in old) { out[l] = out[l] || {}; for (const k in old[l]) if (!(k in out[l]) && !keys.includes(k)) out[l][k] = old[l][k]; } }
+fs.writeFileSync(sf, JSON.stringify(out));
 console.log('strings:', Object.keys(out).join(' '), 'keys:', Object.keys(out.en).length);

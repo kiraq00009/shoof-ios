@@ -93,7 +93,7 @@ enum Bg {
 /* ═══════════ auto-download: keep the next two episodes, let go of the watched ones ═══════════ */
 enum Sdl {
     /// a player is open: nothing goes to the provider meanwhile
-    static var playerOpen: Bool { PlayerVC.current != nil || Api.host?.presentedViewController is PlayerVC }
+    static var playerOpen: Bool { PlayerVC.current != nil || Api.host?.presentedViewController is PlayerVC || LivePreview.active }
     static func all() -> [String: [String: Any]] { Store.obj("sdl") }
     static func on(_ id: String) -> Bool { all()[id] != nil }
     static func set(_ sh: Item, _ on: Bool) {

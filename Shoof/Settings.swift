@@ -68,6 +68,14 @@ final class AddAccountVC: UIViewController, UITextFieldDelegate, UITextViewDeleg
         field("mac", L.t("stk_mac"), "00:1A:79:12:34:56")
         field("alts", L.t("alts"), "http://backup.example.com:8080", url: true)
         field("ua", L.t("ua_t"), "")
+        // the playlist's own programme guide (XMLTV), optional: fills the channels the provider leaves without one
+        field("epg", L.t("xg_t"), "https://…/epg.xml.gz", url: true)
+        field("epgOff", L.t("xg_off") + " (" + L.t("xg_h") + ")", "0")
+        f["epgOff"]?.keyboardType = .numbersAndPunctuation
+        if let r = rows["epg"] as? UIStackView {
+            let h = UILabel(); h.text = L.t("xg_hint"); h.font = Theme.font(12); h.textColor = Theme.tx3; h.numberOfLines = 0
+            r.addArrangedSubview(h)
+        }
         err.font = Theme.font(14, .semibold); err.textColor = UIColor(red: 1, green: 0.42, blue: 0.38, alpha: 1); err.numberOfLines = 0; err.isHidden = true
         stack.addArrangedSubview(err)
         go.addAction(UIAction { [weak self] _ in self?.connect() }, for: .touchUpInside)
@@ -97,12 +105,12 @@ final class AddAccountVC: UIViewController, UITextFieldDelegate, UITextViewDeleg
         stack.addArrangedSubview(box)
     }
     private func kindChanged() {
-        let show: [String: [String]] = ["xtream": ["name", "host", "user", "pass", "alts", "ua"], "m3u": ["name", "url", "ua"], "stalker": ["name", "portal", "mac"]]
+        let show: [String: [String]] = ["xtream": ["name", "host", "user", "pass", "alts", "ua", "epg", "epgOff"], "m3u": ["name", "url", "ua", "epg", "epgOff"], "stalker": ["name", "portal", "mac", "epg", "epgOff"]]
         for (k, v) in rows { v.isHidden = !(show[kind] ?? []).contains(k) }
         err.isHidden = true
     }
     func textFieldShouldReturn(_ t: UITextField) -> Bool {
-        let order = ["name", "host", "user", "pass", "url", "portal", "mac", "alts", "ua"].filter { rows[$0]?.isHidden == false }
+        let order = ["name", "host", "user", "pass", "url", "portal", "mac", "alts", "ua", "epg", "epgOff"].filter { rows[$0]?.isHidden == false }
         if let k = order.firstIndex(where: { f[$0] === t }), k + 1 < order.count { f[order[k + 1]]?.becomeFirstResponder() } else { t.resignFirstResponder(); connect() }
         return true
     }
@@ -155,6 +163,7 @@ final class AddAccountVC: UIViewController, UITextFieldDelegate, UITextViewDeleg
     }
     /// a whole message pasted into any field (often the address box) is read the same way
     func textField(_ t: UITextField, shouldChangeCharactersIn r: NSRange, replacementString s: String) -> Bool {
+        if t === f["epg"] || t === f["epgOff"] { return true }      // a guide address (often …/xmltv.php?username=…) is not a provider's message
         guard s.count > 12, s.contains("\n") || s.range(of: ".php?", options: .caseInsensitive) != nil && s.lowercased().contains("username=") else { return true }
         pasteBox.text = s; pastePh.isHidden = true; readPaste(s)
         return false
@@ -202,6 +211,8 @@ final class AddAccountVC: UIViewController, UITextFieldDelegate, UITextViewDeleg
             p["alts"] = val("alts").components(separatedBy: CharacterSet(charactersIn: ", \n")).filter { !$0.isEmpty }
             if h.isEmpty || val("user").isEmpty || val("pass").isEmpty { return fail(L.t("err_fill")) }
         }
+        guard let g = Guide.read(val("epg"), val("epgOff")) else { return fail(L.t("xg_bad_url")) }
+        Guide.apply(g, to: &p)
         err.isHidden = true; go.isEnabled = false; go.alpha = 0.5; spin.startAnimating()
         go.setTitle(" " + L.t("connecting") + " ", for: .normal)
         Api.sid = nil
@@ -216,6 +227,7 @@ final class AddAccountVC: UIViewController, UITextFieldDelegate, UITextViewDeleg
                 return
             }
             Accounts.list.append(p); Accounts.save(); Store.cur = p["id"] as? String
+            if !g.url.isEmpty { Guide.check() }
             Api.host?.showRoot()
             if !s.first { s.dismiss(animated: true) }
         }
@@ -383,6 +395,36 @@ final class SettingsVC: UITableViewController {
         }
         return c
     }
+    /// the playlist's programme guide (XMLTV): its address and time offset; the engine takes it at login
+    private func editGuide(_ p: [String: Any]) {
+        let a = UIAlertController(title: L.t("xg_t"), message: L.t("xg_hint"), preferredStyle: .alert)
+        a.addTextField { t in
+            t.placeholder = L.t("xg_url"); t.text = p["epg"] as? String
+            t.keyboardType = .URL; t.autocapitalizationType = .none; t.autocorrectionType = .no
+            t.semanticContentAttribute = .forceLeftToRight; t.textAlignment = .left
+        }
+        a.addTextField { t in
+            let o = (p["epgOff"] as? NSNumber)?.intValue ?? 0
+            t.placeholder = L.t("xg_off") + " (" + L.t("xg_h") + ")"; t.text = o == 0 ? "" : (o > 0 ? "+\(o)" : "\(o)")
+            t.keyboardType = .numbersAndPunctuation; t.semanticContentAttribute = .forceLeftToRight; t.textAlignment = .left
+        }
+        a.addAction(UIAlertAction(title: L.t("cancel"), style: .cancel))
+        a.addAction(UIAlertAction(title: L.t("save"), style: .default) { [weak self, weak a] _ in
+            let fs = a?.textFields ?? []
+            guard let g = Guide.read(fs.first?.text ?? "", fs.count > 1 ? (fs[1].text ?? "") : "") else { Toast.show(L.t("xg_bad_url")); return }
+            guard let i = Accounts.list.firstIndex(where: { ($0["id"] as? String) == (p["id"] as? String) }) else { return }
+            var q = Accounts.list[i]
+            Guide.apply(g, to: &q)
+            Accounts.list[i] = q; Accounts.save()
+            Toast.show(L.t("saved"))
+            self?.build()
+            // the account in use (or a merged library) logs in again with the new guide, which then loads once
+            guard let pl = Accounts.current else { return }
+            Api.sid = nil
+            Api.ensureLogin(pl) { ok, _ in if ok && !g.url.isEmpty { Guide.check() } }
+        })
+        present(a, animated: true)
+    }
     /// lock / kids changed: the lists hide or show the adult sections again
     private func relist() { Api.host?.showRoot(); Api.host?.tabs?.selectedIndex = 4 }
 
@@ -402,6 +444,9 @@ final class SettingsVC: UITableViewController {
                     if ok { Api.host?.showRoot() } else { Toast.show(Accounts.errorText(j)) }
                 }
             })
+            if (p["kind"] as? String ?? "xtream") != "merge" {
+                sheet.addAction(UIAlertAction(title: L.t("xg_t"), style: .default) { [weak self] _ in self?.editGuide(p) })
+            }
             sheet.addAction(UIAlertAction(title: L.t("remove"), style: .destructive) { [weak self] _ in
                 let a = UIAlertController(title: L.t("sure_rm"), message: Accounts.name(p), preferredStyle: .alert)
                 a.addAction(UIAlertAction(title: L.t("cancel"), style: .cancel))
@@ -540,4 +585,30 @@ final class ProfilesVC: UIViewController {
         }
     }
 }
+/// the playlist's own programme guide (XMLTV), kept as the website keeps it: `epg` (a web address) + `epgOff` (hours, −12…12)
+enum Guide {
+    /// nil = not a web address; ("", 0) = no guide
+    static func read(_ url: String, _ off: String) -> (url: String, off: Int)? {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if u.isEmpty { return ("", 0) }
+        guard u.range(of: "^https?://\\S+$", options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        var sign = 1, n = 0
+        for c in off {
+            if c == "-" || c == "−" { sign = -1 }
+            else if let d = c.wholeNumberValue, n < 100 { n = n * 10 + d }      // Arabic-Indic digits too
+        }
+        return (u, max(-12, min(12, sign * n)))
+    }
+    static func apply(_ g: (url: String, off: Int), to p: inout [String: Any]) {
+        if g.url.isEmpty { p.removeValue(forKey: "epg"); p.removeValue(forKey: "epgOff") } else { p["epg"] = g.url; p["epgOff"] = g.off }
+    }
+    /// after a change: the engine loads the guide once and says how many channels it carries (an engine without guides stays quiet)
+    static func check() {
+        Api.call("/api/xmltv?load=1") { st, j in
+            guard st == 200, (j["set"] as? Bool) == true else { return }
+            if (j["ok"] as? Bool) == true { Toast.show(L.t("xg_ok", ["n": "\((j["channels"] as? NSNumber)?.intValue ?? 0)"])) } else { Toast.show(L.t("xg_fail")) }
+        }
+    }
+}
+
 extension NSLayoutConstraint { func withPriority(_ p: UILayoutPriority) -> NSLayoutConstraint { priority = p; return self } }

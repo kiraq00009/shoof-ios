@@ -21,7 +21,7 @@ enum Play {
     static func movie(_ it: Item, from: Double = 0) {
         if let e = Dl.shared.done("vod:" + it.id) { local(e, from: from); return }
         ctx = Ctx(type: "vod", single: it)
-        go(["type": "vod", "id": it.id, "x": it.x, "title": it.n, "sub": it.y, "startAt": from])
+        go(["type": "vod", "id": it.id, "x": it.x, "title": it.n, "sub": it.y, "startAt": from, "poster": it.i, "r": it.r])
     }
     /// eps: [{id, x, t, se, e, i}] of the whole show, in order
     static func episodes(show: Item, eps: [[String: Any]], index: Int, from: Double) {
@@ -31,6 +31,7 @@ enum Play {
         var o: [String: Any] = ["type": "ep", "id": "\(eps[index]["id"] ?? "")", "x": eps[index]["x"] ?? "", "title": show.n, "sub": epLabel(eps[index]),
                                 "startAt": from, "epIndex": index, "episodes": eps.map { e -> [String: Any] in ["id": "\(e["id"] ?? "")", "x": e["x"] ?? "", "t": e["t"] ?? "", "se": e["se"] ?? 0, "e": e["e"] ?? 0] }]
         o["showId"] = show.id
+        o["poster"] = show.i; o["r"] = show.r; o["year"] = show.y      // the player's top bar: real facts only
         o["intro"] = Store.intro(show.id)
         go(o)
     }

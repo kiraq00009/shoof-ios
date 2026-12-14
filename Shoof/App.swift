@@ -190,6 +190,7 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
     }
     func openPlayer(_ opts: [String: Any]) {
         if presentedViewController != nil { return }
+        LivePreview.stopAll(local: (opts["local"] as? Bool) == true)   // the live tab's small picture lets the line go first: one stream only
         let p = PlayerVC(opts: opts, host: self)
         p.modalPresentationStyle = .fullScreen
         AppDelegate.allowLandscape = true

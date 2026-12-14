@@ -210,11 +210,156 @@
     }
   }
 
+  /* ───────── a playlist's own programme guide (XMLTV, .xml or .xml.gz) — same rules as the web relay's lib/xmltv.js ─────────
+     gzip found by its magic bytes (DecompressionStream; without it a .gz guide is refused with xg_gz), parsed as a stream,
+     only the playlist's own channels kept, caps 60 MB downloaded / 400 MB unpacked, kept 6 h (memory + store).
+     The user's hour offset is applied when reading. */
+  var XG_TTL = 6 * 3600e3, XG_FAIL = 10 * 60e3, XG_DOWN = 60 * 1024 * 1024, XG_RAW = 400 * 1024 * 1024, XG_PAST = 3 * 864e5, XG_AHEAD = 2 * 864e5;
+  var XENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  function xUnesc(s) {
+    return String(s || '').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, function (m, e) {
+      if (e.charAt(0) === '#') { var n = e.charAt(1) === 'x' || e.charAt(1) === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); try { return String.fromCodePoint(n); } catch (x) { return ''; } }
+      return XENT[e.toLowerCase()] || m;
+    });
+  }
+  function xText(s) { return xUnesc(String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')).replace(/\s+/g, ' ').trim(); }
+  function xAttr(tag, k) { var m = new RegExp('\\s' + k + '\\s*=\\s*("([^"]*)"|\'([^\']*)\')', 'i').exec(tag); return m ? xUnesc(m[2] !== undefined ? m[2] : m[3]) : ''; }
+  /* "20261214183000 +0300" → ms (no zone = UTC) */
+  function xmlTime(v) {
+    var m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)?\s*([+-])?(\d\d)?:?(\d\d)?/.exec(String(v || '').trim());
+    if (!m) return 0;
+    var t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+    if (m[7]) t -= (m[7] === '-' ? -1 : 1) * ((+m[8] || 0) * 60 + (+m[9] || 0)) * 60000;
+    return t;
+  }
+  /* channel names compared without country prefixes, quality words or punctuation: "AR: MBC 1 HD" = "mbc1" */
+  var XQUAL = /\b(fhd|uhd|hd|sd|hevc|h265|h\.265|4k|8k|1080p?|720p?|576p?|480p?|50fps|60fps|backup|raw|vip|plus\+?)\b/gi;
+  function normName(n) {
+    var s = String(n || '').toLowerCase();
+    s = s.replace(/^\s*[\[(|]?\s*[a-z]{2,3}\s*[\])|:\-]\s*/, '');
+    s = s.replace(/\.[a-z]{2,3}$/, '');
+    s = s.replace(XQUAL, ' ');
+    return s.replace(/[^\p{L}\p{N}]+/gu, '');
+  }
+  /* which guide channels the playlist can use: its guide ids, and its channel names (null = keep everything) */
+  function xgWant(L) {
+    if (!L || !L.length) return null;
+    var w = { ids: new Set(), idn: new Set(), names: new Set() };
+    L.forEach(function (x) {
+      var e = str(x.ei).trim(); if (e) { w.ids.add(e.toLowerCase()); var k = normName(e); if (k) w.idn.add(k); }
+      var nk = normName(x.n); if (nk) w.names.add(nk);
+    });
+    return w;
+  }
+  function xParser(want) {
+    var now = Date.now(), lo = now - XG_PAST, hi = now + XG_AHEAD;
+    var g = { ch: new Map(), names: new Map(), ids: new Map(), n: 0 }, keep = new Set(), buf = '';
+    function wanted(id, names) {
+      if (!want) return true;
+      if (want.ids.has(id.toLowerCase()) || want.idn.has(normName(id)) || want.names.has(normName(id))) return true;
+      for (var i = 0; i < names.length; i++) if (want.names.has(names[i]) || want.idn.has(names[i])) return true;
+      return false;
+    }
+    function chan(el) {
+      var open = /^<channel\b[^>]*>/i.exec(el); if (!open) return;
+      var id = xAttr(open[0], 'id'); if (!id) return;
+      var re = /<display-name\b[^>]*>([\s\S]*?)<\/display-name>/gi, m, names = [];
+      while ((m = re.exec(el))) { var k = normName(xText(m[1])); if (k) names.push(k); }
+      if (!wanted(id, names)) return;
+      keep.add(id); g.ids.set(id.toLowerCase(), id);
+      names.forEach(function (k) { if (!g.names.has(k)) g.names.set(k, id); });
+      var k2 = normName(id); if (k2 && !g.names.has(k2)) g.names.set(k2, id);
+    }
+    function prog(el) {
+      var open = /^<programme\b[^>]*>/i.exec(el); if (!open) return;
+      var s = xmlTime(xAttr(open[0], 'start')), e = xmlTime(xAttr(open[0], 'stop')) || 0, id = xAttr(open[0], 'channel');
+      if (!id || !s || (e && e < lo) || s > hi) return;
+      if (want && !keep.has(id) && !want.ids.has(id.toLowerCase())) return;
+      var tm = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(el); if (!tm) return;
+      var dm = /<desc\b[^>]*>([\s\S]*?)<\/desc>/i.exec(el);
+      var L = g.ch.get(id); if (!L) { L = []; g.ch.set(id, L); if (!g.ids.has(id.toLowerCase())) g.ids.set(id.toLowerCase(), id); }
+      L.push({ s: s, e: e, t: xText(tm[1]).slice(0, 160), d: dm ? xText(dm[1]).slice(0, 280) : '' });
+      g.n++;
+    }
+    return {
+      g: g,
+      push: function (chunk) {
+        buf += chunk;
+        for (;;) {
+          var a = buf.search(/<(channel|programme)\b/i);
+          if (a < 0) { buf = buf.slice(-20); return; }
+          var isCh = /^<channel/i.test(buf.slice(a, a + 9)), close = isCh ? '</channel>' : '</programme>';
+          var b = buf.indexOf(close, a);
+          var self = /^<[a-z]+\b[^>]*\/>/i.exec(buf.slice(a, a + 2000));
+          if (self && (b < 0 || a + self[0].length <= b)) { buf = buf.slice(a + self[0].length); continue; }
+          if (b < 0) { buf = buf.slice(a); if (buf.length > 4 * 1024 * 1024) buf = ''; return; }
+          var el = buf.slice(a, b + close.length);
+          buf = buf.slice(b + close.length);
+          if (isCh) chan(el); else prog(el);
+        }
+      },
+      end: function () {
+        g.ch.forEach(function (L) {
+          L.sort(function (x, y) { return x.s - y.s; });
+          for (var i = 0; i < L.length; i++) if (!L[i].e || L[i].e <= L[i].s) L[i].e = L[i + 1] ? L[i + 1].s : L[i].s + 3600e3;
+        });
+        return g;
+      }
+    };
+  }
+  /* bytes in → unpacked bytes out; the reader runs while the writer feeds it (no backpressure dead-lock) */
+  function gunzipIter(src) {
+    var ds = new DecompressionStream('gzip'), w = ds.writable.getWriter(), rd = ds.readable.getReader(), err = null;
+    (async function () {
+      try { for (;;) { var x = await src.next(); if (x.done) break; await w.write(x.value); } await w.close(); }
+      catch (e) { err = e; try { await w.abort(e); } catch (y) {} }
+    })();
+    return { next: function () { return rd.read().catch(function () { throw err || new ApiError(415, 'xg_badgz'); }); } };
+  }
+  /* programmes for one channel: by its guide id first, then by its name */
+  function xgLookup(g, ids, name) {
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i]; if (!id) continue;
+      if (g.ch.has(id)) return g.ch.get(id);
+      var real = g.ids.get(String(id).toLowerCase()); if (real && g.ch.has(real)) return g.ch.get(real);
+      var byId = g.names.get(normName(id)); if (byId && g.ch.has(byId)) return g.ch.get(byId);
+    }
+    var k = normName(name), hit = k && g.names.get(k);
+    return hit ? g.ch.get(hit) || [] : [];
+  }
+  function xgPack(g, url, at) {
+    var ch = []; g.ch.forEach(function (L, id) { ch.push([id, L.map(function (p) { return [p.s, p.e, p.t, p.d]; })]); });
+    var names = []; g.names.forEach(function (id, k) { if (g.ch.has(id)) names.push([k, id]); });
+    var ids = []; g.ids.forEach(function (id, k) { if (g.ch.has(id)) ids.push([k, id]); });
+    return { v: 1, at: at, url: url, n: g.n, ch: ch, names: names, ids: ids };
+  }
+  function xgUnpack(o) {
+    var g = { ch: new Map(), names: new Map(o.names || []), ids: new Map(o.ids || []), n: o.n || 0 };
+    (o.ch || []).forEach(function (c) { g.ch.set(c[0], c[1].map(function (p) { return { s: p[0], e: p[1], t: p[2], d: p[3] }; })); });
+    return g;
+  }
+  /* detail pages: the category, age rating and the file's own picture/sound — only what the provider states */
+  function detailMeta(i, m) {
+    var o = {}, v = (i && i.video && typeof i.video === 'object') ? i.video : {}, a = (i && i.audio && typeof i.audio === 'object') ? i.audio : {};
+    var c = (m && m.category_id) || (i && i.category_id); if (c != null && c !== '') o.c = String(c);
+    var age = str(i && (i.age || i.mpaa_rating || i.mpaa || i.certification)).trim(); if (age && age.length <= 8) o.age = age;
+    var w = int(v.width), h = int(v.height), tr = str(v.color_transfer), ac = str(a.codec_name).toLowerCase(), ch = int(a.channels);
+    if (w || h || tr || ac || ch) o.av = { w: w, h: h, hdr: /smpte2084|arib-std-b67/i.test(tr), ac: ac, ch: ch };
+    return o;
+  }
+  function withMeta(o, extra) { for (var k in extra) o[k] = extra[k]; return o; }
+  function guideSrc(b) {
+    var u = str(b && b.epg).trim();
+    if (!u || u.length > 2000 || !/^https?:\/\/[^\s]+$/i.test(u)) return null;
+    return { url: u, off: Math.max(-12, Math.min(12, Math.round(Number(b.epgOff) || 0))) };
+  }
+
   function account(host) {
     var net = host.net, store = host.store;
     var kind = '', hosts = [], user = '', pass = '', goodHost = null, ck = '', account = {}, m3u = [];
     var stk = null, stIdx = {}, ua = '';   // ua: the player name this account shows the provider (empty = the app's own)   // Stalker portal: { origin, mac, token, ep } and every item seen (with its private play command)
     var lists = {}, memo = {}, gen = 0, opened = [];
+    var xg = null, xgc = null, m3uUrl = '';   // the playlist's own guide { url, off } and its loaded copy
 
     function forget() {
       gen++;
@@ -274,7 +419,7 @@
 
     /* ───────── login ───────── */
     async function login(b) {
-      kind = ''; m3u = []; stk = null; stIdx = {};
+      kind = ''; m3u = []; stk = null; stIdx = {}; xg = guideSrc(b); m3uUrl = b.kind === 'm3u' ? str(b.url).trim() : '';
       ua = b.kind === 'stalker' ? '' : str(b.ua).replace(/[\r\n\x00-\x1f]/g, '').trim().slice(0, 200);
       forget();
       if (b.kind === 'stalker') {
@@ -327,7 +472,8 @@
         id: id, n: n, i: httpUrl(type === 'series' ? o.cover : o.stream_icon), c: str(o.category_id),
         x: type === 'vod' ? (str(o.container_extension) || 'mp4') : '', r: num(o.rating),
         a: type === 'vod' ? int(o.added) : type === 'series' ? int(o.last_modified) : 0,
-        y: y, no: int(o.num), ar: int(o.tv_archive) > 0 ? 1 : 0, ad: int(o.tv_archive_duration), rd: o.stream_type === 'radio_streams' || o.stream_type === 'radio' ? 1 : 0
+        y: y, no: int(o.num), ar: int(o.tv_archive) > 0 ? 1 : 0, ad: int(o.tv_archive_duration), rd: o.stream_type === 'radio_streams' || o.stream_type === 'radio' ? 1 : 0,
+        ei: type === 'live' ? str(o.epg_channel_id).slice(0, 120) : ''
       };
     }
     async function fetchItems(url, type) {
@@ -344,11 +490,11 @@
         var t = await store.get(key); if (!t) return null;
         var o = JSON.parse(t);
         if (Date.now() - o.at >= LIST_DISK_MAX) return null;
-        return { at: o.at, v: o.v.map(function (a) { return { id: a[0], n: a[1], i: a[2], c: a[3], x: a[4], r: a[5], a: a[6], y: a[7], no: a[8], ar: a[9], rd: a[10] || 0 }; }) };
+        return { at: o.at, v: o.v.map(function (a) { return { id: a[0], n: a[1], i: a[2], c: a[3], x: a[4], r: a[5], a: a[6], y: a[7], no: a[8], ar: a[9], rd: a[10] || 0, ad: a[11] || 0, ei: a[12] || '' }; }) };
       } catch (e) { return null; }
     }
     function writeCache(key, at, L) {
-      try { return store.set(key, JSON.stringify({ at: at, v: L.map(function (x) { return [x.id, x.n, x.i, x.c, x.x, x.r, x.a, x.y, x.no, x.ar, x.rd || 0]; }) })); } catch (e) {}
+      try { return store.set(key, JSON.stringify({ at: at, v: L.map(function (x) { return [x.id, x.n, x.i, x.c, x.x, x.r, x.a, x.y, x.no, x.ar, x.rd || 0, x.ad || 0, x.ei || '']; }) })); } catch (e) {}
     }
     async function entry(type) {
       var e = lists[type];
@@ -564,12 +710,12 @@
       if (kind !== 'xtream') throw new ApiError(404, 'not_found');
       var d = await memoize('V' + id, 10 * 60 * 1000, function () { return getJson(api('get_vod_info', { vod_id: id })); });
       var i = d.info && typeof d.info === 'object' && !Array.isArray(d.info) ? d.info : {}, m = d.movie_data || {};
-      return {
+      return withMeta({
         id: id, n: str(m.name) || str(i.name), x: str(m.container_extension) || 'mp4',
         plot: str(i.plot) || str(i.description), genre: str(i.genre), cast: str(i.cast) || str(i.actors), director: str(i.director),
         year: (str(i.releasedate) || str(i.release_date)).slice(0, 4), dur: str(i.duration), r: num(i.rating),
-        poster: img(httpUrl(str(i.movie_image) || str(i.cover_big))), back: img(arr0(i, 'backdrop_path')), trailer: str(i.youtube_trailer)
-      };
+        poster: img(httpUrl(str(i.movie_image) || str(i.cover_big))), back: img(arr0(i, 'backdrop_path')), trailer: str(i.youtube_trailer),
+      }, detailMeta(i, m));
     }
     async function series(id) {
       if (kind !== 'xtream') throw new ApiError(404, 'not_found');
@@ -586,12 +732,13 @@
           return { id: str(e.id), t: str(e.title), e: int(e.episode_num), x: str(e.container_extension) || 'mp4', d: str(inf.duration), i: img(httpUrl(inf.movie_image)), plot: str(inf.plot) };
         }) });
       });
-      return {
+      return withMeta({
         id: id, n: str(i.name), plot: str(i.plot), genre: str(i.genre), cast: str(i.cast), r: num(i.rating),
-        year: (str(i.releaseDate) || str(i.release_date)).slice(0, 4), poster: img(httpUrl(i.cover)), back: img(arr0(i, 'backdrop_path')), seasons: seasons
-      };
+        year: (str(i.releaseDate) || str(i.release_date)).slice(0, 4), poster: img(httpUrl(i.cover)), back: img(arr0(i, 'backdrop_path')), seasons: seasons,
+        trailer: str(i.youtube_trailer)
+      }, detailMeta(i, null));
     }
-    async function epg(id, past) {
+    async function provEpg(id, past) {
       if (kind === 'stalker') return { items: await memoize('E' + id, 5 * 60 * 1000, function () { return stEpg(id).catch(function () { return []; }); }) };
       if (kind !== 'xtream') return { items: [] };
       var d = await memoize((past ? 'EP' : 'E') + id, 5 * 60 * 1000, function () { return getJson(past ? api('get_simple_data_table', { stream_id: id }) : api('get_short_epg', { stream_id: id, limit: '6' })); });
@@ -601,6 +748,84 @@
         return s > 0 && en > 0 ? { t: b64dec(str(e.title)), d: b64dec(str(e.description)), s: s, e: en, ar: str(e.has_archive) === '1' ? 1 : 0 } : null;
       }).filter(Boolean).sort(function (a, b) { return a.s - b.s; });
       return { items: past ? out.filter(function (e) { return e.e > now - 7 * 864e5 && e.s < now + 864e5; }) : out };
+    }
+    /* the programme guide: the provider's first; the playlist's own XMLTV guide fills the channels it leaves empty (and every M3U channel) */
+    async function epg(id, past) {
+      var items = [];
+      try { items = (await provEpg(id, past)).items || []; } catch (e) { items = []; }
+      if (items.length || !xg) return { items: items, src: 'provider' };
+      try {
+        var L = await getList('live'), me = null;
+        for (var i = 0; i < L.length; i++) if (String(L[i].id) === String(id)) { me = L[i]; break; }
+        if (!me) return { items: [], src: 'provider' };
+        var g = await xgGuide(), off = xg.off * 3600e3, now = Date.now(), arch = me.ar ? Math.max(1, int(me.ad) || 1) : 0;
+        var out = xgLookup(g, [me.ei], me.n).map(function (p) { return { t: p.t, d: p.d, s: p.s + off, e: p.e + off }; })
+          .filter(function (e) { return past ? e.e > now - 7 * 864e5 && e.s < now + 864e5 : e.e > now; })
+          .map(function (e) { e.ar = arch && e.e <= now && e.s >= now - arch * 864e5 ? 1 : 0; return e; });   // the provider keeps this channel's past days: any past programme in them can be replayed
+        return { items: past ? out : out.slice(0, 6), src: 'xmltv' };
+      } catch (e) { return { items: [], src: 'provider' }; }
+    }
+    /* the guide's copy: one download at a time, kept 6 h in memory and in the store; a failed address waits 10 min */
+    function xgGuide() {
+      var src = xg; if (!src) return Promise.reject(new ApiError(404, 'xg_none'));
+      var now = Date.now(), c = xgc && xgc.url === src.url ? xgc : null;
+      if (c && c.p) return c.p;
+      if (c && c.g && now - c.at < XG_TTL) return Promise.resolve(c.g);
+      if (c && !c.ok && now - c.at < XG_FAIL) return Promise.reject(c.err);
+      var e = { url: src.url, at: now, ok: false, g: c && c.g || null, p: null, err: null }, key = 'xg' + sha(src.url + '|' + (ck || m3uUrl || kind));
+      xgc = e;
+      e.p = (async function () {
+        if (!e.g) {
+          var saved = null; try { saved = JSON.parse((await store.get(key)) || 'null'); } catch (x) {}
+          if (saved && saved.v === 1 && saved.url === src.url && Date.now() - saved.at < XG_TTL) return { g: xgUnpack(saved), at: saved.at };
+        }
+        var want = null; try { want = xgWant(await getList('live')); } catch (x) {}
+        var g = await xgLoad(src.url, want), at = Date.now();
+        try { var txt = JSON.stringify(xgPack(g, src.url, at)); if (txt.length < 12e6) await store.set(key, txt); } catch (x) {}
+        return { g: g, at: at };
+      })().then(function (r) { e.g = r.g; e.ok = true; e.at = r.at; e.err = null; e.p = null; return r.g; },
+        function (err) { e.err = err; e.at = Date.now(); e.p = null; if (e.g) { e.ok = true; return e.g; } e.ok = false; throw err; });   // a failed refresh keeps the old copy
+      return e.p;
+    }
+    async function xgLoad(url, want) {
+      var r = await open(url), it = null;
+      try {
+        if (r.status >= 400) throw new ApiError(502, r.status === 599 ? 'unreachable' : 'xg_http', { why: String(r.status) });
+        it = r.body[Symbol.asyncIterator]();
+        var first = await it.next();
+        if (first.done || !first.value || !first.value.length) throw new ApiError(415, 'xg_notxml');
+        var c0 = first.value, down = c0.length;
+        var src = { next: function () {
+          if (c0) { var v = c0; c0 = null; return Promise.resolve({ done: false, value: v }); }
+          return it.next().then(function (x) { if (!x.done) { down += x.value.length; if (down > XG_DOWN) throw new ApiError(413, 'xg_big'); } return x; });
+        } };
+        if (c0[0] === 0x1f && c0[1] === 0x8b) {
+          if (typeof DecompressionStream !== 'function') throw new ApiError(415, 'xg_gz');
+          src = gunzipIter(src);
+        }
+        var P = xParser(want), dec = new TextDecoder('utf-8'), raw = 0, saw = false;
+        for (;;) {
+          var x = await src.next(); if (x.done) break;
+          raw += x.value.length; if (raw > XG_RAW) throw new ApiError(413, 'xg_big');
+          var t = dec.decode(x.value, { stream: true });
+          if (!saw && /<tv\b|<channel\b|<programme\b/i.test(t)) saw = true;
+          P.push(t);
+        }
+        P.push(dec.decode());
+        if (!saw) throw new ApiError(415, 'xg_notxml');
+        return P.end();
+      } catch (e) { try { r.cancel(); } catch (y) {} throw e; }
+      finally { done(r); }
+    }
+    /* is the playlist's guide set, loaded, and how much of it matched (load=1 waits for it) */
+    async function xgStatus(load) {
+      if (!xg) return { set: false };
+      if (load) { try { await xgGuide(); } catch (e) {} }
+      var c = xgc && xgc.url === xg.url ? xgc : null, o = { set: true, off: xg.off };
+      if (!c) return o;
+      o.loading = !!c.p; o.ok = c.ok; o.at = c.at; o.channels = c.g ? c.g.ch.size : 0; o.programmes = c.g ? c.g.n : 0;
+      o.error = c.err ? (c.err.code || c.err.message || 'generic') : '';
+      return o;
     }
     /* catch-up: the start is written in the provider's own clock */
     function tzStamp(ms, tz) {
@@ -644,19 +869,19 @@
     }
 
     function parseM3u(text) {
-      var out = [], n = '', logo = '', g = '', have = false;
+      var out = [], n = '', logo = '', g = '', have = false, ei = '';
       function attr(l, k) { var m = new RegExp(k + '="([^"]*)"', 'i').exec(l); return m ? m[1] : ''; }
       var lines = text.split(/\r?\n/);
       for (var k = 0; k < lines.length; k++) {
         var l = lines[k].trim(); if (!l) continue;
         if (l.indexOf('#EXTINF') === 0) {
           var comma = l.lastIndexOf(','); n = comma >= 0 ? l.slice(comma + 1).trim() : '';
-          logo = attr(l, 'tvg-logo'); g = attr(l, 'group-title') || '—'; have = true; var rdio = /^true$/i.test(attr(l, 'radio'));
+          logo = attr(l, 'tvg-logo'); g = attr(l, 'group-title') || '—'; have = true; ei = (attr(l, 'tvg-id') || attr(l, 'tvg-name')).slice(0, 120); var rdio = /^true$/i.test(attr(l, 'radio'));
         } else if (l.charAt(0) !== '#' && have) {
           have = false;
           if (!n || SEP.test(n)) continue;
           var kk = rdio ? 'live' : /\/movie\//i.test(l) ? 'vod' : /\/series\//i.test(l) ? 'series' : /\.(mp4|mkv|avi|mov|webm)(\?|$)/i.test(l) ? 'vod' : 'live';
-          out.push({ id: String(out.length), n: n, i: httpUrl(logo), c: g, k: kk, u: l, x: '', r: 0, a: 0, y: '', no: 0, ar: 0, rd: rdio ? 1 : 0 });
+          out.push({ id: String(out.length), n: n, i: httpUrl(logo), c: g, k: kk, u: l, x: '', r: 0, a: 0, y: '', no: 0, ar: 0, rd: rdio ? 1 : 0, ei: ei });
           if (out.length >= 200000) break;
         }
       }
@@ -810,6 +1035,7 @@
         case '/api/vod': return vod(q.id || '');
         case '/api/series': return series(q.id || '');
         case '/api/epg': return epg(q.id || '', q.past === '1');
+        case '/api/xmltv': return xgStatus(q.load === '1');
         case '/api/chno': {   // a channel by its number, from any category (the player's number pad)
           var n = int(q.n); if (kind === 'm3u' || !(n > 0)) throw new ApiError(404, 'not_found');
           var LL = await getList('live'), ch = null;
@@ -834,7 +1060,8 @@
   function create(host) {
     var sessions = {}, n = 0, MAX_ACCTS = 6;
     function newSid(o) { var sid = 'n' + (++n) + '-' + Date.now().toString(36); o.seen = Date.now(); sessions[sid] = o; return sid; }
-    function credKey(b) {
+    function credKey(b) { return credKey0(b) + '\n' + str(b.epg).trim() + '\n' + str(Math.round(Number(b.epgOff) || 0)); }
+    function credKey0(b) {
       if (b.kind === 'm3u') return 'm3u\n' + str(b.url).trim() + '\n' + str(b.ua).trim();
       if (b.kind === 'stalker') return 'stk\n' + str(b.portal).trim().toLowerCase() + '\n' + str(b.mac).trim().toUpperCase();
       return 'x\n' + [b.host].concat(b.alts || []).map(function (h) { return str(h).trim().toLowerCase(); }).join(' ') + '\n' + str(b.user).trim() + '\n' + str(b.pass) + '\n' + str(b.ua).trim();
@@ -981,6 +1208,7 @@
         if (p === '/api/play') r.acct = iv.k;
         return r;
       }
+      if (p === '/api/xmltv') return { set: false };   // each account of a merged library keeps its own guide
       if (p === '/api/doctor') {
         var parts = await Promise.all(E.map(function (e, k) {
           var cap = new Promise(function (ok) { setTimeout(function () { ok({ kind: 'xtream', checks: { server: { ok: false } } }); }, 45000); });

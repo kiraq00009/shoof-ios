@@ -94,33 +94,42 @@ final class HeadView: UICollectionReusableView {
     @objc private func tap() { onMore?() }
 }
 
-/// a category pill
+/// a category pill (with a small sign in front when the screen gives one)
 final class ChipCell: UICollectionViewCell {
     static let id = "chip"
     let label = UILabel()
+    let icon = UIImageView()
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.layer.cornerRadius = 16; contentView.backgroundColor = Theme.s1
         contentView.layer.borderWidth = 1; contentView.layer.borderColor = Theme.line.cgColor
         label.font = Theme.font(13, .semibold); label.textColor = Theme.tx2
-        label.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview(label)
+        icon.contentMode = .scaleAspectFit; icon.isHidden = true
+        let st = UIStackView(arrangedSubviews: [icon, label]); st.axis = .horizontal; st.spacing = 6; st.alignment = .center
+        st.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview(st)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14), label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
-            label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor), contentView.heightAnchor.constraint(equalToConstant: 32)
+            st.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14), st.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14),
+            st.centerYAnchor.constraint(equalTo: contentView.centerYAnchor), contentView.heightAnchor.constraint(equalToConstant: 32),
+            icon.widthAnchor.constraint(equalToConstant: 15).withPriority(UILayoutPriority(999)), icon.heightAnchor.constraint(equalToConstant: 15)
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
-    func set(_ s: String, on: Bool) {
+    func set(_ s: String, on: Bool, icon sym: String? = nil) {
         label.text = s
         label.textColor = on ? Theme.onAcc : Theme.tx2
         contentView.backgroundColor = on ? Theme.acc : Theme.s1
         contentView.layer.borderColor = (on ? Theme.acc : Theme.line).cgColor
+        let im = sym.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)) }
+        icon.image = im; icon.isHidden = im == nil
+        icon.tintColor = on ? Theme.onAcc : Theme.acc
     }
 }
 
 /// a horizontal row of category pills
 final class Chips: UIView, UICollectionViewDataSource, UICollectionViewDelegate {
     var names: [String] = [] { didSet { cv.reloadData() } }
+    /// optional SF Symbols, one per name (live categories); empty = text only
+    var icons: [String?] = [] { didSet { cv.reloadData() } }
     var selected = 0 { didSet { cv.reloadData() } }
     var onPick: ((Int) -> Void)?
     private let cv: UICollectionView
@@ -140,7 +149,7 @@ final class Chips: UIView, UICollectionViewDataSource, UICollectionViewDelegate 
     func collectionView(_ c: UICollectionView, numberOfItemsInSection s: Int) -> Int { names.count }
     func collectionView(_ c: UICollectionView, cellForItemAt ip: IndexPath) -> UICollectionViewCell {
         let cell = c.dequeueReusableCell(withReuseIdentifier: ChipCell.id, for: ip) as! ChipCell
-        cell.set(names[ip.item], on: ip.item == selected); return cell
+        cell.set(names[ip.item], on: ip.item == selected, icon: ip.item < icons.count ? icons[ip.item] : nil); return cell
     }
     func collectionView(_ c: UICollectionView, didSelectItemAt ip: IndexPath) {
         selected = ip.item

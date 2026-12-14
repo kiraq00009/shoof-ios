@@ -36,7 +36,7 @@ final class DoctorVC: UITableViewController {
     }
     private func run() {
         if running { return }
-        if presentedViewController is PlayerVC { Toast.show(L.t("doc_skipped")); return }
+        if presentedViewController is PlayerVC || LivePreview.active { Toast.show(L.t("doc_skipped")); return }
         running = true; parts = []; tableView.reloadData()
         sumT.text = L.t("doc_now"); sumS.text = L.t("doc_wait")
         spin.startAnimating()

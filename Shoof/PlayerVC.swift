@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
  *  • every item comes with all its addresses: a refused one moves to the next
  *  • live: channel up/down, reconnects when the stream ends
  *  • series: next episode at the end, progress back to the page every few seconds
- *  • audio + subtitle choice, ±15 s, seek bar
+ *  • audio + subtitle choice, ±10 s, seek bar
  *  • settings like the website's player: speed, night sound, picture fit, sleep timer, subtitle size
  *  • live: channel list and multi-view (2–4 channels at once, as many as the account's lines)
  */
@@ -26,6 +26,11 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private var playB = UIButton(type: .system), prevB = UIButton(type: .system), nextB = UIButton(type: .system)
     private var backB = UIButton(type: .system), fwdB = UIButton(type: .system), tracksB = UIButton(type: .system), retryB = UIButton(type: .system)
     private var setB = UIButton(type: .system), listB = UIButton(type: .system), mvB = UIButton(type: .system), padB = UIButton(type: .system)
+    private var audioB = UIButton(type: .system)
+    /* the top bar: the title's small poster and its real facts (rating, year from the page; the picture's size from VLC) */
+    private let thumb = UIImageView()
+    private let badges = UIStackView()
+    private var qualityShown = false
     private var nos: [Int] = []               // live: channel numbers (the number pad)
     private var lastK = -1, chnoReq = 0, chnoN = 0
     private var subURL: URL?, subName = "", subShift: Double = 0   // a subtitle file from this phone
@@ -159,32 +164,43 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         view.addSubview(overlay)
         let g = overlay.safeAreaLayoutGuide
 
-        let close = UIButton(type: .system); icon(close, "xmark", 20, #selector(closeTap)); close.accessibilityIdentifier = "player.close"
-        icon(tracksB, "captions.bubble", 20, #selector(tracksTap))
+        let close = UIButton(type: .system); icon(close, "chevron.backward", 22, #selector(closeTap)); close.accessibilityIdentifier = "player.close"
+        close.accessibilityLabel = tr("رجوع", "Back")
+        icon(tracksB, "captions.bubble", 20, #selector(tracksTap)); tracksB.accessibilityLabel = tr("الترجمة", "Subtitles")
+        icon(audioB, "speaker.wave.2", 20, #selector(audioTap)); audioB.accessibilityLabel = tr("الصوت", "Audio")
         titleL.font = .systemFont(ofSize: 18, weight: .bold); titleL.textColor = .white
         subL.font = .systemFont(ofSize: 13, weight: .medium); subL.textColor = UIColor.white.withAlphaComponent(0.7)
         liveL.text = "● " + tr("مباشر", "LIVE"); liveL.font = .systemFont(ofSize: 13, weight: .bold); liveL.textColor = UIColor(red: 1, green: 0.27, blue: 0.23, alpha: 1)
         liveL.isHidden = !live
-        let titles = UIStackView(arrangedSubviews: [titleL, subL, liveL]); titles.axis = .vertical; titles.spacing = 2
-        titles.translatesAutoresizingMaskIntoConstraints = false
-        icon(setB, "slider.horizontal.3", 20, #selector(settingsTap))
+        badges.axis = .horizontal; badges.spacing = 6; badges.alignment = .center
+        fillBadges()
+        let titles = UIStackView(arrangedSubviews: [titleL, subL, liveL, badges]); titles.axis = .vertical; titles.spacing = 2; titles.alignment = .leading
+        titles.setCustomSpacing(6, after: liveL); titles.setCustomSpacing(6, after: subL)
+        thumb.contentMode = .scaleAspectFill; thumb.clipsToBounds = true; thumb.layer.cornerRadius = 6
+        thumb.backgroundColor = UIColor.white.withAlphaComponent(0.08); thumb.isUserInteractionEnabled = false
+        let art = o["poster"] as? String ?? ""
+        thumb.isHidden = live || art.isEmpty
+        if !art.isEmpty { Img.shared.load(art, into: thumb) }
+        let head = UIStackView(arrangedSubviews: [thumb, titles]); head.axis = .horizontal; head.spacing = 10; head.alignment = .center
+        head.translatesAutoresizingMaskIntoConstraints = false
+        icon(setB, "ellipsis.circle", 21, #selector(settingsTap)); setB.accessibilityLabel = tr("إعدادات التشغيل", "Playback settings")
         icon(listB, "list.bullet", 20, #selector(listTap))
         icon(mvB, "square.grid.2x2", 20, #selector(mvTap))
         icon(padB, "number", 20, #selector(padTap))
         padB.isHidden = !live || ids.isEmpty
         listB.isHidden = !(live && urls.count > 1)
         mvB.isHidden = !(live && urls.count > 1 && lineMax >= 2)
-        let tools = UIStackView(arrangedSubviews: [padB, mvB, listB, setB, tracksB]); tools.spacing = 6; tools.translatesAutoresizingMaskIntoConstraints = false
-        [padB, mvB, listB, setB].forEach { $0.widthAnchor.constraint(equalToConstant: 44).isActive = true; $0.heightAnchor.constraint(equalToConstant: 44).isActive = true }
-        [close, tools, titles].forEach { overlay.addSubview($0) }
+        let tools = UIStackView(arrangedSubviews: [padB, mvB, listB, tracksB, audioB, setB]); tools.spacing = 6; tools.translatesAutoresizingMaskIntoConstraints = false
+        [padB, mvB, listB, setB, audioB].forEach { $0.widthAnchor.constraint(equalToConstant: 44).isActive = true; $0.heightAnchor.constraint(equalToConstant: 44).isActive = true }
+        [close, tools, head].forEach { overlay.addSubview($0) }
         osdL.textColor = .white; osdL.font = .systemFont(ofSize: 15, weight: .bold); osdL.textAlignment = .center
         osdL.backgroundColor = UIColor.black.withAlphaComponent(0.6); osdL.layer.cornerRadius = 10; osdL.clipsToBounds = true
         osdL.translatesAutoresizingMaskIntoConstraints = false; osdL.isHidden = true
         view.addSubview(osdL)
 
         icon(playB, "pause.fill", 34, #selector(playTap))
-        icon(backB, "gobackward.15", 26, #selector(backTap))
-        icon(fwdB, "goforward.15", 26, #selector(fwdTap))
+        icon(backB, "gobackward.10", 26, #selector(backTap)); backB.accessibilityLabel = tr("رجوع ١٠ ثواني", "Back 10 seconds")
+        icon(fwdB, "goforward.10", 26, #selector(fwdTap)); fwdB.accessibilityLabel = tr("تقديم ١٠ ثواني", "Forward 10 seconds")
         icon(prevB, live ? "chevron.up" : "backward.end.fill", 24, #selector(prevTap))
         icon(nextB, live ? "chevron.down" : "forward.end.fill", 24, #selector(nextTap))
         let mid = UIStackView(arrangedSubviews: [prevB, backB, playB, fwdB, nextB]); mid.spacing = 34; mid.alignment = .center
@@ -217,14 +233,17 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         NSLayoutConstraint.activate([
             close.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 16), close.topAnchor.constraint(equalTo: g.topAnchor, constant: 12),
             close.widthAnchor.constraint(equalToConstant: 44), close.heightAnchor.constraint(equalToConstant: 44),
-            titles.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 8), titles.centerYAnchor.constraint(equalTo: close.centerYAnchor, constant: 6),
-            titles.trailingAnchor.constraint(lessThanOrEqualTo: tools.leadingAnchor, constant: -12),
+            head.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 6), head.topAnchor.constraint(equalTo: close.topAnchor, constant: -2),
+            head.trailingAnchor.constraint(lessThanOrEqualTo: tools.leadingAnchor, constant: -12),
+            thumb.widthAnchor.constraint(equalToConstant: 34), thumb.heightAnchor.constraint(equalToConstant: 50),
             tools.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -16), tools.centerYAnchor.constraint(equalTo: close.centerYAnchor),
             osdL.centerXAnchor.constraint(equalTo: view.centerXAnchor), osdL.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 70),
             osdL.heightAnchor.constraint(equalToConstant: 40), osdL.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
             tracksB.widthAnchor.constraint(equalToConstant: 44), tracksB.heightAnchor.constraint(equalToConstant: 44),
-            mid.centerXAnchor.constraint(equalTo: overlay.centerXAnchor), mid.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
-            curL.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20), curL.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -14),
+            // the bottom: the time and the seek bar, then the buttons under them (live: the channel buttons in the middle as before)
+            mid.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            live ? mid.centerYAnchor.constraint(equalTo: overlay.centerYAnchor) : mid.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -8),
+            curL.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20), curL.bottomAnchor.constraint(equalTo: mid.topAnchor, constant: -6),
             durL.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20), durL.centerYAnchor.constraint(equalTo: curL.centerYAnchor),
             slider.leadingAnchor.constraint(equalTo: curL.trailingAnchor, constant: 12), slider.trailingAnchor.constraint(equalTo: durL.leadingAnchor, constant: -12),
             slider.centerYAnchor.constraint(equalTo: curL.centerYAnchor),
@@ -261,6 +280,27 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         if live { titleL.text = names.indices.contains(k) ? names[k] : t; subL.text = nil }
         else if o["episodes"] != nil { titleL.text = t; subL.text = names.indices.contains(k) ? names[k] : nil }
         else { titleL.text = t; subL.text = o["sub"] as? String }
+    }
+    /// small facts under the title: only what is known (the page's rating and year, the picture's real size once it plays)
+    private func badge(_ t: String, hot: Bool = false) -> UILabel {
+        let l = PadLabel(); l.text = t; l.font = .systemFont(ofSize: 11, weight: .bold)
+        l.textColor = hot ? UIColor(red: 1, green: 0.54, blue: 0.07, alpha: 1) : .white
+        l.backgroundColor = UIColor.white.withAlphaComponent(0.14); l.layer.cornerRadius = 5; l.clipsToBounds = true
+        l.pad = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
+        return l
+    }
+    private func fillBadges() {
+        badges.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let r = (o["r"] as? NSNumber)?.doubleValue ?? 0
+        if r > 0 { badges.addArrangedSubview(badge(String(format: "★ %.1f", r), hot: true)) }
+        let y = "\(o["year"] ?? "")"
+        if !y.isEmpty && y != "<null>" && y != "0" { badges.addArrangedSubview(badge(y)) }
+        if qualityShown {
+            let w = max(player.videoSize.width, player.videoSize.height)      // by the width: a wide film is shorter than 1080 lines
+            let q = w >= 3800 ? "4K" : w >= 1900 ? "1080p" : w >= 1260 ? "720p" : w > 0 ? "SD" : ""
+            if !q.isEmpty { badges.addArrangedSubview(badge(q)) }
+        }
+        badges.isHidden = badges.arrangedSubviews.isEmpty
     }
     private func showOverlay() {
         if overlay.isHidden { overlay.alpha = 0; overlay.isHidden = false; UIView.animate(withDuration: 0.18) { self.overlay.alpha = 1 } }
@@ -304,6 +344,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         player.play()
         applySound(); applyFit(); if !live { player.rate = rate }
         openedAt = Date(); worked = false; tracksPicked = false; lastTimeMs = -1; stuckSince = nil
+        if qualityShown { qualityShown = false; fillBadges() }
         playB.setImage(UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .semibold)), for: .normal)
         updateTitles()
     }
@@ -357,6 +398,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
             curL.text = fmt(t); durL.text = fmt(d)
         }
         lastTimeMs = t
+        if worked && !qualityShown && !live && player.videoSize.height > 0 { qualityShown = true; fillBadges() }
         epTick(t, d)
         if Date().timeIntervalSince(lastReport) > 5 { report(force: false) }
     }
@@ -413,8 +455,8 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         showOverlay()
         Party.shared.user(self, paused: was)
     }
-    @objc private func backTap() { let to = max(0, currentSeconds() - 15); player.jumpBackward(15); showOverlay(); Party.shared.user(self, pos: to) }
-    @objc private func fwdTap() { let to = currentSeconds() + 15; player.jumpForward(15); showOverlay(); Party.shared.user(self, pos: to) }
+    @objc private func backTap() { let to = max(0, currentSeconds() - 10); player.jumpBackward(10); showOverlay(); Party.shared.user(self, pos: to) }
+    @objc private func fwdTap() { let to = currentSeconds() + 10; player.jumpForward(10); showOverlay(); Party.shared.user(self, pos: to) }
     @objc private func prevTap() { go(live ? (k - 1 + urls.count) % urls.count : max(0, k - 1)) }
     @objc private func nextTap() { go(live ? (k + 1) % urls.count : min(urls.count - 1, k + 1)) }
     @objc private func retryTap() { alt = 0; start(at: currentSeconds()) }
@@ -452,22 +494,25 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         }
         NSLog("shoof: tracks lang=%@ dubbed=%d audio=%d sub=%d", lang, dubbed ? 1 : 0, player.currentAudioTrackIndex, player.currentVideoSubTitleIndex)
     }
-    @objc private func tracksTap() {
-        let a = UIAlertController(title: tr("الصوت والترجمة", "Audio & subtitles"), message: nil, preferredStyle: .actionSheet)
-        let an = (player.audioTrackNames as? [Any]) ?? [], ai = (player.audioTrackIndexes as? [Any]) ?? []
+    @objc private func tracksTap() { trackSheet(audio: false, subs: true, from: tracksB) }
+    @objc private func audioTap() { trackSheet(audio: true, subs: false, from: audioB) }
+    /// the audio tracks and / or the subtitles the stream really has (and a subtitle file from the phone)
+    private func trackSheet(audio: Bool, subs: Bool, from anchor: UIView) {
+        let a = UIAlertController(title: audio && subs ? tr("الصوت والترجمة", "Audio & subtitles") : audio ? tr("الصوت", "Audio") : tr("الترجمة", "Subtitles"), message: nil, preferredStyle: .actionSheet)
+        let an = audio ? ((player.audioTrackNames as? [Any]) ?? []) : [], ai = audio ? ((player.audioTrackIndexes as? [Any]) ?? []) : []
         for (n, i) in zip(an, ai) {
             guard let idx = (i as? NSNumber)?.int32Value, idx >= 0 else { continue }
             let on = idx == player.currentAudioTrackIndex
             a.addAction(UIAlertAction(title: (on ? "✓ " : "") + "🔊 " + "\(n)", style: .default) { [weak self] _ in self?.player.currentAudioTrackIndex = idx })
         }
-        let sn = (player.videoSubTitlesNames as? [Any]) ?? [], si = (player.videoSubTitlesIndexes as? [Any]) ?? []
+        let sn = subs ? ((player.videoSubTitlesNames as? [Any]) ?? []) : [], si = subs ? ((player.videoSubTitlesIndexes as? [Any]) ?? []) : []
         for (n, i) in zip(sn, si) {
             guard let idx = (i as? NSNumber)?.int32Value else { continue }
             let on = idx == player.currentVideoSubTitleIndex
             let name = idx < 0 ? tr("بلا ترجمة", "No subtitles") : "\(n)"
             a.addAction(UIAlertAction(title: (on ? "✓ " : "") + "💬 " + name, style: .default) { [weak self] _ in self?.player.currentVideoSubTitleIndex = idx })
         }
-        if !live {
+        if !live && subs {
             a.addAction(UIAlertAction(title: "📄 " + tr("ملفّ ترجمة من جهازك…", "Subtitle file from this phone…"), style: .default) { [weak self] _ in self?.pickSub() })
             if subURL != nil {
                 let sh = String(format: "%+.1f", subShift)
@@ -477,9 +522,9 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
                 a.addAction(UIAlertAction(title: "✕ " + tr("شيل الملفّ", "Remove the file") + " · " + subName, style: .destructive) { [weak self] _ in self?.dropSub() })
             }
         }
-        if an.isEmpty && sn.isEmpty && live { a.message = tr("ماكو مسارات ثانية بهذا البثّ", "No other tracks in this stream") }
+        if an.isEmpty && sn.isEmpty && (live || !subs) { a.message = tr("ماكو مسارات ثانية بهذا البثّ", "No other tracks in this stream") }
         a.addAction(UIAlertAction(title: tr("إلغاء", "Cancel"), style: .cancel))
-        if let pop = a.popoverPresentationController { pop.sourceView = tracksB; pop.sourceRect = tracksB.bounds }
+        if let pop = a.popoverPresentationController { pop.sourceView = anchor; pop.sourceRect = anchor.bounds }
         present(a, animated: true)
         showOverlay()
     }
@@ -505,8 +550,21 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private var sndName: String { snd == "night" ? tr("ليلي", "Night") : tr("عادي", "Normal") }
     private var fitName: String { fit == "cover" ? tr("ملء الشاشة", "Fill") : fit == "fill" ? tr("مطّ", "Stretch") : tr("كامل الصورة", "Fit") }
     private var cueName: String { cue == "s" ? tr("صغير", "Small") : cue == "l" ? tr("كبير", "Large") : tr("وسط", "Medium") }
+    /// the video renditions VLC really found (a quality choice only when there are two or more)
+    private var videoTracks: [(String, Int32)] {
+        let n = (player.videoTrackNames as? [Any]) ?? [], i = (player.videoTrackIndexes as? [Any]) ?? []
+        return zip(n, i).compactMap { a, b in (b as? NSNumber).map { ("\(a)", $0.int32Value) } }.filter { $0.1 >= 0 }
+    }
+    private func qualityMenu() {
+        sheet(tr("الجودة", "Quality"), videoTracks.map { (z: (String, Int32)) -> (String, Bool, () -> Void) in
+            (z.0, z.1 == player.currentVideoTrackIndex, { [weak self] in self?.player.currentVideoTrackIndex = z.1; self?.osd(z.0) })
+        })
+    }
     @objc private func settingsTap() {
         var items: [(String, Bool, () -> Void)] = []
+        if videoTracks.count > 1 { items.append((tr("الجودة", "Quality"), false, { [weak self] in self?.qualityMenu() })) }
+        items.append((tr("الترجمة", "Subtitles"), false, { [weak self] in guard let s = self else { return }; s.trackSheet(audio: false, subs: true, from: s.setB) }))
+        items.append((tr("الصوت (المسار)", "Audio track"), false, { [weak self] in guard let s = self else { return }; s.trackSheet(audio: true, subs: false, from: s.setB) }))
         if !live { items.append((tr("السرعة", "Speed") + ": " + speedName(rate), false, { [weak self] in self?.speedMenu() })) }
         items.append((tr("الصوت", "Sound") + ": " + sndName, false, { [weak self] in self?.soundMenu() }))
         items.append((tr("الصورة", "Picture") + ": " + fitName, false, { [weak self] in self?.fitMenu() }))
@@ -695,7 +753,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         mv = slots; mvLayout(); mvSetFocus(0)
         NSLog("shoof: mv open screens=%d", n)
         mvB.setImage(UIImage(systemName: "rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
-        backB.superview?.isHidden = true; tracksB.isHidden = true; setB.isHidden = true
+        backB.superview?.isHidden = true; tracksB.isHidden = true; audioB.isHidden = true; setB.isHidden = true
         mvFill(0, n)
         osd(tr("\(n) شاشات — اضغط على شاشة حتى تسمع صوتها", "\(n) screens — tap one to hear it"))
     }
@@ -776,7 +834,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         mvBox.subviews.forEach { $0.removeFromSuperview() }; mvBox.removeFromSuperview()
         video.isHidden = false
         mvB.setImage(UIImage(systemName: "square.grid.2x2", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
-        backB.superview?.isHidden = false; tracksB.isHidden = false; setB.isHidden = false
+        backB.superview?.isHidden = false; tracksB.isHidden = false; audioB.isHidden = false; setB.isHidden = false
         k = keep >= 0 ? keep : k; alt = 0
         start(at: 0)
         host?.js("window.__shoofLive&&window.__shoofLive(\(k))")
@@ -835,8 +893,8 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         nextBox.addSubview(nextL); nextBox.addSubview(row); view.addSubview(nextBox)
         let g = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            introB.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20), introB.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -64),
-            nextBox.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20), nextBox.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -64),
+            introB.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20), introB.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -118),
+            nextBox.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20), nextBox.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -118),
             nextL.topAnchor.constraint(equalTo: nextBox.topAnchor, constant: 14), nextL.leadingAnchor.constraint(equalTo: nextBox.leadingAnchor, constant: 18),
             nextL.trailingAnchor.constraint(lessThanOrEqualTo: nextBox.trailingAnchor, constant: -18),
             row.topAnchor.constraint(equalTo: nextL.bottomAnchor, constant: 10), row.leadingAnchor.constraint(equalTo: nextBox.leadingAnchor, constant: 18),
