@@ -50,6 +50,11 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
     private var timer: Timer?
     private var req = 0
     private var held = false
+    /* live pause on the one stream (VLC timeshift), how far behind live (measured), the stall guard */
+    private let goLiveB = UIButton(type: .system)
+    private var userPaused = false, pausedAt: Date?, lvDropped = false
+    private var lvBehind: Double = 0, lvLastWall: Date?, lvLastT: Int32 = -1
+    private var wdT: Int32 = -1, wdAt = Date(), wdNudged = false, healHits: [Date] = []
     private(set) var playing = false
     /// the last channel asked for could not be opened here (the full player has more ways: it is offered next)
     private(set) var didFail = false
@@ -91,7 +96,7 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
         pauseB.setImage(UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .bold)), for: .normal)
         fullB.setImage(UIImage(systemName: "arrow.up.left.and.arrow.down.right", withConfiguration: conf), for: .normal)
         stopB.setImage(UIImage(systemName: "xmark", withConfiguration: conf), for: .normal)
-        pauseB.accessibilityLabel = L.t("play"); fullB.accessibilityLabel = L.t("tv_full"); stopB.accessibilityLabel = L.t("close")
+        pauseB.accessibilityLabel = L.t("pl_pause"); fullB.accessibilityLabel = L.t("tv_full"); stopB.accessibilityLabel = L.t("close")
         pauseB.accessibilityIdentifier = "live.preview.pause"; fullB.accessibilityIdentifier = "live.preview.full"; stopB.accessibilityIdentifier = "live.preview.stop"
         pauseB.addTarget(self, action: #selector(pauseTap), for: .touchUpInside)
         fullB.addTarget(self, action: #selector(fullTap), for: .touchUpInside)
@@ -100,7 +105,15 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
             b.tintColor = .white; b.translatesAutoresizingMaskIntoConstraints = false; controls.addSubview(b)
             b.widthAnchor.constraint(equalToConstant: 44).isActive = true; b.heightAnchor.constraint(equalToConstant: 44).isActive = true
         }
+        // behind the live point (after a pause or a stall): «Back to live −m:ss» in place of the LIVE tag
+        goLiveB.titleLabel?.font = Theme.font(12, .heavy); goLiveB.tintColor = .white; goLiveB.setTitleColor(.white, for: .normal)
+        goLiveB.backgroundColor = UIColor.black.withAlphaComponent(0.6); goLiveB.layer.cornerRadius = 12
+        goLiveB.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        goLiveB.accessibilityIdentifier = "live.preview.golive"; goLiveB.isHidden = true
+        goLiveB.addTarget(self, action: #selector(goLiveTap), for: .touchUpInside)
+        goLiveB.translatesAutoresizingMaskIntoConstraints = false; addSubview(goLiveB)
         NSLayoutConstraint.activate([
+            goLiveB.topAnchor.constraint(equalTo: topAnchor, constant: 8), goLiveB.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             hint.centerXAnchor.constraint(equalTo: centerXAnchor), hint.centerYAnchor.constraint(equalTo: centerYAnchor),
             hint.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
             msg.centerXAnchor.constraint(equalTo: centerXAnchor), msg.topAnchor.constraint(equalTo: bigPlay.bottomAnchor, constant: 6),
@@ -128,7 +141,7 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
     func play(_ c: Item) {
         stopMedia()
         req += 1; let my = req
-        ch = c; playing = true; didFail = false; urls = []; u = 0; ua = ""
+        ch = c; playing = true; didFail = false; urls = []; u = 0; ua = ""; healHits = []
         if !held { held = true; Dl.shared.hold() }      // one line: the downloads wait while this plays
         msg.isHidden = true
         paint(); spin.startAnimating()
@@ -148,9 +161,14 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
         m.addOption(":network-caching=1500")
         m.addOption(":http-user-agent=" + (ua.isEmpty ? SchemeHandler.UA : ua))
         m.addOption(":http-reconnect")
+        // pause: VLC keeps reading the same connection into timeshift files here and plays on from the paused second
+        m.addOption(":input-timeshift-path=" + NSTemporaryDirectory())
         player.media = m
         player.play()
         worked = false; openedAt = Date(); lastT = -1; lastState = .opening
+        userPaused = false; pausedAt = nil; lvDropped = false; lvBehind = 0; lvLastWall = nil; lvLastT = -1
+        wdT = -1; wdAt = Date(); wdNudged = false
+        paintPause(false); paintBehind()
         video.isHidden = false
         if timer == nil { timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() } }
     }
@@ -167,7 +185,7 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
         case .error:
             if lastState != .error { nextAddress() }
         case .ended, .stopped:
-            if worked && (lastState == .playing || lastState == .buffering) {      // the stream dropped: open it again
+            if worked && !lvDropped && (lastState == .playing || lastState == .buffering) {      // the stream dropped: open it again
                 let my = req
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                     guard let s = self, s.req == my, s.playing else { return }
@@ -178,9 +196,55 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
         }
         lastState = st
         if !worked && msg.isHidden && Date().timeIntervalSince(openedAt) > 20 { nextAddress() }
-        if !controls.isHidden && Date() > hideAt { setControls(false) }
+        if !controls.isHidden && Date() > hideAt && !userPaused { setControls(false) }
         lastT = t
+        guard playing else { return }       // a reopen above may have ended this preview
+        lvTrack(t); paintBehind()
+        stallGuard(st, t)
     }
+    /// how far behind live, measured: the wall clock against the stream's clock (a pause or a stall adds to it)
+    private func lvTrack(_ t: Int32) {
+        let now = Date()
+        defer { lvLastWall = now; lvLastT = t }
+        guard worked, t >= 0, lvLastT >= 0, let w = lvLastWall else { return }
+        let dw = now.timeIntervalSince(w), dt = Double(Int64(t) - Int64(lvLastT)) / 1000
+        if dt < -1 { return }                                     // the stream's clock went back: not a delay
+        if dt - dw > 5 && dt - dw > lvBehind + 5 { return }       // a discontinuity, not catching up
+        lvBehind = max(0, lvBehind + dw - dt)
+    }
+    private func paintBehind() {
+        let behind = playing && worked && (lvBehind > 12 || lvDropped)
+        let x = max(0, Int(lvBehind.rounded())), m = x / 60, s = x % 60
+        let title = behind ? L.t("go_live") + (lvBehind > 12 ? "  −" + String(format: "%d:%02d", m, s) : "") : nil
+        if goLiveB.title(for: .normal) != title { UIView.performWithoutAnimation { goLiveB.setTitle(title, for: .normal); goLiveB.layoutIfNeeded() } }
+        goLiveB.isHidden = !behind
+        goLiveB.accessibilityLabel = L.t("go_live")
+        liveTag.isHidden = !playing || behind
+    }
+    /// stall guard: stuck while it should play → a nudge at 4 s, the same channel again at live after 10 s;
+    /// three in two minutes → the usual «didn't open» with its replay button
+    private func stallGuard(_ st: VLCMediaPlayerState, _ t: Int32) {
+        let now = Date()
+        // a pause held 15 min: let the line go (the provider, the phone's storage); play opens it again at live
+        if userPaused, !lvDropped, let p = pausedAt, now.timeIntervalSince(p) > 900 { lvDropped = true; player.stop(); paintBehind() }
+        let wants = worked && !userPaused && !lvDropped && msg.isHidden && st != .paused && st != .stopped && st != .ended && st != .error
+            && UIApplication.shared.applicationState == .active
+        if !wants || abs(Int64(t) - Int64(wdT)) > 300 { wdT = t; wdAt = now; wdNudged = false; return }
+        let stuck = now.timeIntervalSince(wdAt)
+        if stuck >= 4 && !wdNudged { wdNudged = true; player.play() }
+        guard stuck >= 10 else { return }
+        healHits = healHits.filter { now.timeIntervalSince($0) < 120 }
+        if healHits.count >= 3 { healHits = []; NSLog("shoof: preview 3 heals in 2 min"); failed(); return }
+        healHits.append(now)
+        NSLog("shoof: preview stall, reopening at live")
+        open()
+    }
+    private func paintPause(_ paused: Bool) {
+        pauseB.setImage(UIImage(systemName: paused ? "play.fill" : "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .bold)), for: .normal)
+        pauseB.accessibilityLabel = L.t(paused ? "play" : "pl_pause")
+    }
+    /// «Back to live»: the same one stream opened again at the live point (VLC closes the old connection first)
+    @objc private func goLiveTap() { guard playing else { return }; open() }
     private func nextAddress() {
         u += 1
         if u < urls.count { open() } else { failed() }
@@ -223,6 +287,7 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
     private func paint() {
         let has = ch != nil
         liveTag.isHidden = !playing
+        if !playing { goLiveB.isHidden = true }
         bigPlay.isHidden = !has || playing
         hint.isHidden = has
         video.isHidden = !playing
@@ -230,15 +295,17 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
     }
     private func setControls(_ on: Bool) {
         controls.isHidden = !on
-        if on { hideAt = Date().addingTimeInterval(4); bringSubviewToFront(controls) }
+        if on { hideAt = Date().addingTimeInterval(4); bringSubviewToFront(controls); bringSubviewToFront(goLiveB) }
     }
     @objc private func tapped() { if playing { setControls(controls.isHidden) } }
     @objc private func doubleTapped() { if playing { onFull?() } }
     @objc private func replay() { if let c = ch { play(c) } }
     @objc private func pauseTap() {
+        if lvDropped { open(); hideAt = Date().addingTimeInterval(4); return }     // the long-paused stream was let go
         let was = player.isPlaying
         if was { player.pause() } else { player.play() }
-        pauseB.setImage(UIImage(systemName: was ? "play.fill" : "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .bold)), for: .normal)
+        userPaused = was; pausedAt = was ? Date() : nil
+        paintPause(was)
         hideAt = Date().addingTimeInterval(4)
     }
     @objc private func fullTap() { onFull?() }

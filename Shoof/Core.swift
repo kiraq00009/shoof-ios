@@ -66,7 +66,36 @@ enum L {
     static func t(_ k: String, _ vars: [String: String] = [:]) -> String {
         var s = extra[lang]?[k] ?? all[lang]?[k] ?? extra["en"]?[k] ?? all["en"]?[k] ?? k
         for (a, b) in vars { s = s.replacingOccurrences(of: "{" + a + "}", with: b) }
+        if lang == "ar" && !vars.isEmpty { s = arCount(s) }
         return s
+    }
+    /* Arabic counts, like the website (i18n.js arCount): 1 → «حلقة وحدة», 2 → «حلقتين», 3–10 → «٣ حلقات», 11+ → «١١ حلقة» */
+    private static let arN: [(one: String, two: String, many: String)] = [
+        ("حلقة", "حلقتين", "حلقات"), ("دقيقة", "دقيقتين", "دقائق"), ("يوم", "يومين", "أيام"), ("موسم", "موسمين", "مواسم"),
+        ("قناة", "قناتين", "قنوات"), ("ساعة", "ساعتين", "ساعات"), ("عمل", "عملين", "أعمال"), ("فلم", "فلمين", "أفلام"), ("مسلسل", "مسلسلين", "مسلسلات")]
+    private static let arRE: NSRegularExpression? = {
+        let words = L.arN.flatMap { [NSRegularExpression.escapedPattern(for: $0.one), NSRegularExpression.escapedPattern(for: $0.many)] }.joined(separator: "|")
+        // ASCII digits only, as in the web's JavaScript (\d in ICU would also take Arabic-Indic digits)
+        return try? NSRegularExpression(pattern: "(^|[^0-9.,])([0-9]+)\\s+(" + words + ")(?![\\u0600-\\u06FF])", options: [])
+    }()
+    static func arCount(_ s: String) -> String {
+        guard let re = arRE else { return s }
+        let ns = s as NSString
+        let ms = re.matches(in: s, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !ms.isEmpty else { return s }
+        let out = NSMutableString(string: s)
+        for m in ms.reversed() {     // back to front: the earlier ranges stay valid
+            guard m.numberOfRanges == 4, (1...3).allSatisfy({ m.range(at: $0).location != NSNotFound }) else { continue }
+            let pre = ns.substring(with: m.range(at: 1)), num = ns.substring(with: m.range(at: 2)), w = ns.substring(with: m.range(at: 3))
+            guard let f = arN.first(where: { $0.one == w || $0.many == w }), let n = Int(num) else { continue }
+            let rep: String
+            if n == 1 { rep = pre + f.one + (f.one.hasSuffix("ة") ? " وحدة" : " واحد") }
+            else if n == 2 { rep = pre + f.two }
+            else if n >= 3 && n <= 10 { rep = pre + num + " " + f.many }
+            else { rep = pre + num + " " + f.one }
+            out.replaceCharacters(in: m.range, with: rep)
+        }
+        return out as String
     }
     static func languages() -> [(code: String, name: String)] {
         let order = ["ar", "en", "fr", "tr", "es", "de", "fa", "hi", "id", "it", "pt", "ru"]

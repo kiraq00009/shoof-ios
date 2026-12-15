@@ -20,7 +20,9 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private let player = VLCMediaPlayer()
     private let video = UIView()
     private let overlay = UIView()
-    private let titleL = UILabel(), subL = UILabel(), msgL = UILabel(), curL = UILabel(), durL = UILabel(), liveL = UILabel()
+    private let titleL = UILabel(), subL = UILabel(), msgL = UILabel(), curL = UILabel(), durL = UILabel()
+    /// live: the badge, which turns into «Back to live» once the picture runs behind, and how far behind («−m:ss»)
+    private let liveB = UIButton(type: .system), behindL = UILabel()
     private let slider = UISlider()
     private let spinner = UIActivityIndicatorView(style: .large)
     private var playB = UIButton(type: .system), prevB = UIButton(type: .system), nextB = UIButton(type: .system)
@@ -69,6 +71,15 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private var seeking = false
     private var lastState: VLCMediaPlayerState = .stopped
     private var lastTimeMs: Int32 = -1, stuckSince: Date?
+    /* the viewer's intent and where a film last really played (a rebuild or a retry starts from there) */
+    private var userPaused = false, pausedAt: Date?
+    private var lastGood: Double = 0, everWorked = false, earlyEndAt: Double = -1
+    /* live pause / rewind on the ONE stream already playing (VLC keeps a paused live stream in its timeshift files) */
+    private var lvBehind: Double = 0, lvLastWall: Date?, lvLastT: Int32 = -1, lvSkip = 0, lvDropped = false, lvLogged = false
+    /* stall guard (1 s) and the quiet auto-retry after a dropped line */
+    private var guardT: Timer?
+    private var wdT: Int32 = -1, wdN = 0, healHits: [Date] = []
+    private var autoSince: Date?, autoLast = Date.distantPast
     /* skip intro, next episode before the credits, the kids' daily limit (what the page knows comes in the opts) */
     private let introB = UIButton(type: .system)
     private let nextBox = UIView(), nextL = UILabel()
@@ -144,6 +155,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         start(at: at0)
         Party.shared.opened(self, at: at0)      // watch-together: tell the room
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
+        guardT = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.guardTick() }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -165,17 +177,25 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let g = overlay.safeAreaLayoutGuide
 
         let close = UIButton(type: .system); icon(close, "chevron.backward", 22, #selector(closeTap)); close.accessibilityIdentifier = "player.close"
-        close.accessibilityLabel = tr("رجوع", "Back")
-        icon(tracksB, "captions.bubble", 20, #selector(tracksTap)); tracksB.accessibilityLabel = tr("الترجمة", "Subtitles")
-        icon(audioB, "speaker.wave.2", 20, #selector(audioTap)); audioB.accessibilityLabel = tr("الصوت", "Audio")
+        close.accessibilityLabel = L.t("back")
+        icon(tracksB, "captions.bubble", 20, #selector(tracksTap)); tracksB.accessibilityLabel = L.t("subtitles")
+        icon(audioB, "speaker.wave.2", 20, #selector(audioTap)); audioB.accessibilityLabel = L.t("audio")
         titleL.font = .systemFont(ofSize: 18, weight: .bold); titleL.textColor = .white
         subL.font = .systemFont(ofSize: 13, weight: .medium); subL.textColor = UIColor.white.withAlphaComponent(0.7)
-        liveL.text = "● " + tr("مباشر", "LIVE"); liveL.font = .systemFont(ofSize: 13, weight: .bold); liveL.textColor = UIColor(red: 1, green: 0.27, blue: 0.23, alpha: 1)
-        liveL.isHidden = !live
+        // live: «● LIVE»; behind the live point it becomes a «Back to live» button with «−m:ss» beside it
+        let red = UIColor(red: 1, green: 0.27, blue: 0.23, alpha: 1)
+        liveB.setTitle("● " + L.t("live_badge"), for: .normal); liveB.setTitleColor(red, for: .normal); liveB.tintColor = red
+        liveB.titleLabel?.font = .systemFont(ofSize: 13, weight: .bold)
+        liveB.contentEdgeInsets = UIEdgeInsets(top: 3, left: 0, bottom: 3, right: 0); liveB.layer.cornerRadius = 12
+        liveB.addTarget(self, action: #selector(liveTap), for: .touchUpInside)
+        liveB.isUserInteractionEnabled = false; liveB.accessibilityTraits = .staticText; liveB.accessibilityLabel = L.t("live_badge")
+        behindL.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold); behindL.textColor = .white; behindL.isHidden = true
+        let liveRow = UIStackView(arrangedSubviews: [liveB, behindL]); liveRow.axis = .horizontal; liveRow.spacing = 8; liveRow.alignment = .center
+        liveRow.isHidden = !live
         badges.axis = .horizontal; badges.spacing = 6; badges.alignment = .center
         fillBadges()
-        let titles = UIStackView(arrangedSubviews: [titleL, subL, liveL, badges]); titles.axis = .vertical; titles.spacing = 2; titles.alignment = .leading
-        titles.setCustomSpacing(6, after: liveL); titles.setCustomSpacing(6, after: subL)
+        let titles = UIStackView(arrangedSubviews: [titleL, subL, liveRow, badges]); titles.axis = .vertical; titles.spacing = 2; titles.alignment = .leading
+        titles.setCustomSpacing(6, after: liveRow); titles.setCustomSpacing(6, after: subL)
         thumb.contentMode = .scaleAspectFill; thumb.clipsToBounds = true; thumb.layer.cornerRadius = 6
         thumb.backgroundColor = UIColor.white.withAlphaComponent(0.08); thumb.isUserInteractionEnabled = false
         let art = o["poster"] as? String ?? ""
@@ -183,10 +203,10 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         if !art.isEmpty { Img.shared.load(art, into: thumb) }
         let head = UIStackView(arrangedSubviews: [thumb, titles]); head.axis = .horizontal; head.spacing = 10; head.alignment = .center
         head.translatesAutoresizingMaskIntoConstraints = false
-        icon(setB, "ellipsis.circle", 21, #selector(settingsTap)); setB.accessibilityLabel = tr("إعدادات التشغيل", "Playback settings")
-        icon(listB, "list.bullet", 20, #selector(listTap))
-        icon(mvB, "square.grid.2x2", 20, #selector(mvTap))
-        icon(padB, "number", 20, #selector(padTap))
+        icon(setB, "ellipsis.circle", 21, #selector(settingsTap)); setB.accessibilityLabel = L.t("settings")
+        icon(listB, "list.bullet", 20, #selector(listTap)); listB.accessibilityLabel = L.t("ch_list")
+        icon(mvB, "square.grid.2x2", 20, #selector(mvTap)); mvB.accessibilityLabel = L.t("multiview")
+        icon(padB, "number", 20, #selector(padTap)); padB.accessibilityLabel = L.t("ch_pad")
         padB.isHidden = !live || ids.isEmpty
         listB.isHidden = !(live && urls.count > 1)
         mvB.isHidden = !(live && urls.count > 1 && lineMax >= 2)
@@ -198,15 +218,17 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         osdL.translatesAutoresizingMaskIntoConstraints = false; osdL.isHidden = true
         view.addSubview(osdL)
 
-        icon(playB, "pause.fill", 34, #selector(playTap))
-        icon(backB, "gobackward.10", 26, #selector(backTap)); backB.accessibilityLabel = tr("رجوع ١٠ ثواني", "Back 10 seconds")
-        icon(fwdB, "goforward.10", 26, #selector(fwdTap)); fwdB.accessibilityLabel = tr("تقديم ١٠ ثواني", "Forward 10 seconds")
+        icon(playB, "pause.fill", 34, #selector(playTap)); playB.accessibilityLabel = L.t("pl_pause")
+        icon(backB, "gobackward.10", 26, #selector(backTap)); backB.accessibilityLabel = L.t("pl_back10")
+        icon(fwdB, "goforward.10", 26, #selector(fwdTap)); fwdB.accessibilityLabel = L.t("pl_fwd10")
         icon(prevB, live ? "chevron.up" : "backward.end.fill", 24, #selector(prevTap))
         icon(nextB, live ? "chevron.down" : "forward.end.fill", 24, #selector(nextTap))
+        prevB.accessibilityLabel = live ? L.t("ch_prev") : tr("الحلقة السابقة", "Previous episode")
+        nextB.accessibilityLabel = live ? L.t("ch_next") : L.t("next_ep")
         let mid = UIStackView(arrangedSubviews: [prevB, backB, playB, fwdB, nextB]); mid.spacing = 34; mid.alignment = .center
         mid.translatesAutoresizingMaskIntoConstraints = false
         overlay.addSubview(mid)
-        backB.isHidden = live; fwdB.isHidden = live
+        backB.isHidden = live; fwdB.isHidden = live      // live: shown only while VLC reports a rewind window (lvPaint)
         let many = urls.count > 1
         prevB.isHidden = !many; nextB.isHidden = !many
 
@@ -215,6 +237,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         slider.translatesAutoresizingMaskIntoConstraints = false
         slider.addTarget(self, action: #selector(seekStart), for: .touchDown)
         slider.addTarget(self, action: #selector(seekEnd), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        slider.accessibilityLabel = L.t("pl_pos")
         overlay.addSubview(slider)
         [slider, curL, durL].forEach { $0.isHidden = live }
 
@@ -243,7 +266,9 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
             // the bottom: the time and the seek bar, then the buttons under them (live: the channel buttons in the middle as before)
             mid.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
             live ? mid.centerYAnchor.constraint(equalTo: overlay.centerYAnchor) : mid.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -8),
-            curL.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20), curL.bottomAnchor.constraint(equalTo: mid.topAnchor, constant: -6),
+            curL.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20),
+            // live: the rewind bar (when there is one) sits at the bottom, under the channel buttons in the middle
+            live ? curL.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -14) : curL.bottomAnchor.constraint(equalTo: mid.topAnchor, constant: -6),
             durL.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20), durL.centerYAnchor.constraint(equalTo: curL.centerYAnchor),
             slider.leadingAnchor.constraint(equalTo: curL.trailingAnchor, constant: 12), slider.trailingAnchor.constraint(equalTo: durL.leadingAnchor, constant: -12),
             slider.centerYAnchor.constraint(equalTo: curL.centerYAnchor),
@@ -312,8 +337,9 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     }
     @objc private func tapped() { if overlay.isHidden || overlay.alpha < 1 { showOverlay() } else { hideOverlay() } }
     @objc private func doubleTapped(_ g: UITapGestureRecognizer) {
-        guard !live, mv == nil else { tapped(); return }
         let fwd = g.location(in: view).x > view.bounds.midX
+        if live && lvDvr { lvJump(fwd ? 10 : -10); osd(fwd ? "» 10" : "10 «"); return }
+        guard !live, mv == nil else { tapped(); return }
         let t = Double(player.time.intValue) / 1000, d = Double(player.media?.length.intValue ?? 0) / 1000
         var to = t + (fwd ? 10 : -10); if d > 0 { to = min(to, d - 2) }; to = max(0, to)
         player.time = VLCTime(int: Int32(to * 1000))
@@ -329,14 +355,18 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     }
 
     /* ── playback ── */
-    private func start(at seconds: Double) {
+    /// `quiet`: an automatic retry while the error stays on screen (the message and its Retry button are left as they are)
+    private func start(at seconds: Double, quiet: Bool = false) {
         guard urls.indices.contains(k), urls[k].indices.contains(alt) else { return fail() }
         guard let u = URL(string: urls[k][alt]) else { return fail() }
-        hideMsg(); spinner.startAnimating()
+        if !quiet { hideMsg(); spinner.startAnimating() }
         let m = VLCMedia(url: u)
         m.addOption(":network-caching=" + (live ? "1500" : "800"))
         m.addOption(":http-user-agent=" + playerUA)
         m.addOption(":http-reconnect")
+        // live pause: VLC cannot pause the provider, so it keeps reading the same stream into timeshift files here
+        // and plays on from the paused second (the app's own temporary folder, emptied by the system)
+        if live { m.addOption(":input-timeshift-path=" + NSTemporaryDirectory()) }
         if seconds > 5 { m.addOption(":start-time=\(Int(seconds))") }
         m.addOption(":freetype-rel-fontsize=" + cueSize())
         if let su = subURL { m.addOption(":sub-file=" + su.path); if subShift != 0 { m.addOption(":sub-delay=\(Int((subShift * 10).rounded()))") } }
@@ -344,15 +374,25 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         player.play()
         applySound(); applyFit(); if !live { player.rate = rate }
         openedAt = Date(); worked = false; tracksPicked = false; lastTimeMs = -1; stuckSince = nil
+        userPaused = false; pausedAt = nil; wdT = -1; wdN = 0
+        lvBehind = 0; lvLastWall = nil; lvLastT = -1; lvSkip = 0; lvDropped = false; lvLogged = false
+        if !live { lastGood = seconds }
         if qualityShown { qualityShown = false; fillBadges() }
-        playB.setImage(UIImage(systemName: "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .semibold)), for: .normal)
+        paintPlay(paused: false)
         updateTitles()
+        if live { lvPaint() }
     }
     private func nextAddress() -> Bool {
-        if alt + 1 < urls[k].count { alt += 1; start(at: currentSeconds()); return true }
+        if alt + 1 < urls[k].count { alt += 1; start(at: resumeAt()); return true }
         return false
     }
     private func currentSeconds() -> Double { live ? 0 : Double(max(0, player.time.intValue)) / 1000 }
+    /// where a rebuilt / retried film starts: the last second that really played (VLC's clock can read 0 after an error)
+    private func resumeAt() -> Double { if live { return 0 }; let c = currentSeconds(); return c > 1 ? c : lastGood }
+    private func paintPlay(paused: Bool) {
+        playB.setImage(UIImage(systemName: paused ? "play.fill" : "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .semibold)), for: .normal)
+        playB.accessibilityLabel = L.t(paused ? "play" : "pl_pause")
+    }
 
     private func tick() {
         if mv != nil { mvTick(); return }
@@ -368,22 +408,33 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let moving = t > 0 && lastTimeMs >= 0 && t != lastTimeMs
         if moving { spinner.stopAnimating() }
         if !worked && (moving || (st == .playing && (t > 0 || live))) {
-            worked = true
-            hideMsg()
+            worked = true; everWorked = true
+            hideMsg(); spinner.stopAnimating()
+            if autoSince != nil { NSLog("shoof: auto retry worked"); autoSince = nil }
             if let u = urls[k].indices.contains(alt) ? urls[k][alt] : nil {
                 host?.js("window.__shoofWorked&&window.__shoofWorked(" + WebVC.jsString(u) + ")")
             }
             Party.shared.playerReady(self)
         }
+        // where the film really is (a rebuild or a retry starts here)
+        if !live && worked && t > 0 && st != .error && st != .ended && st != .stopped { lastGood = Double(t) / 1000 }
+        // a quiet retry is running under the message: its own failures wait for the next try (guardTick)
+        let quietRetry = autoSince != nil || !msgL.isHidden
         switch st {
         case .playing:
             if live { spinner.stopAnimating() }
-        case .buffering, .opening: if !worked { spinner.startAnimating() }
+        case .buffering, .opening: if !worked && msgL.isHidden { spinner.startAnimating() }
         case .error:
-            if lastState != .error { if !nextAddress() { fail() } }
+            if lastState != .error && !quietRetry { if !nextAddress() { fail(auto: everWorked) } }
         case .ended, .stopped:
-            if lastState == .playing || lastState == .buffering {
-                if live { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.start(at: 0) } }
+            if (lastState == .playing || lastState == .buffering) && !quietRetry && !lvDropped {
+                let ds = Double(d) / 1000
+                if live { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in if let s = self, s.msgL.isHidden, s.autoSince == nil, !s.lvDropped { s.start(at: 0) } } }
+                // a film that "ends" far from its end: the line dropped. Once per place, from the same second
+                // (a wrong length in the file must not stop the next episode for ever)
+                else if worked && ds > 300 && lastGood < ds - 120 && lastGood < ds * 0.9 && lastGood > earlyEndAt + 30 {
+                    earlyEndAt = lastGood; NSLog("shoof: ended early at %.0f of %.0f", lastGood, ds); heal(from: lastGood)
+                }
                 else if o["episodes"] != nil && k + 1 < urls.count && (!isEp || (autoNext && nextState != 2)) { report(force: true); go(k + 1) }
                 else if worked { report(force: true); closeTap() }
                 else if !nextAddress() { fail() }
@@ -391,8 +442,9 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         default: break
         }
         lastState = st
+        if live && mv == nil { lvTrack(t); lvPaint() }
         // nothing for 20 s: the address is dead or the line is busy
-        if !worked && Date().timeIntervalSince(openedAt) > 20 && msgL.isHidden { if !nextAddress() { fail() } }
+        if !worked && Date().timeIntervalSince(openedAt) > 20 && msgL.isHidden { if !nextAddress() { fail(auto: everWorked) } }
         if !live && !seeking && d > 0 {
             slider.value = Float(t) / Float(d)
             curL.text = fmt(t); durL.text = fmt(d)
@@ -412,14 +464,135 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let s = max(0, Int(ms) / 1000), h = s / 3600, m = (s % 3600) / 60, x = s % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, x) : String(format: "%02d:%02d", m, x)
     }
-    private func fail() {
+    /// `auto`: the stream had played and then dropped (not a refused or busy line, which never starts):
+    /// the message and its Retry stay, and the player quietly tries again every 10 s for two minutes
+    private func fail(auto: Bool = false) {
         spinner.stopAnimating()
-        msgL.text = tr("تعذّر التشغيل. إذا حسابك يسمح باتّصال واحد، سكّر المشغّلات الثانية وجرّب بعد شوي.",
-                       "Can't play this. If your account allows one connection, close other players and try again shortly.")
+        if auto && autoSince == nil { autoSince = Date(); autoLast = Date(); NSLog("shoof: line dropped, auto retry on") }
+        msgL.text = autoSince != nil ? L.t("p_err_net") : failText
         msgL.isHidden = false; retryB.isHidden = false
         showOverlay()
     }
+    private var failText: String {
+        tr("تعذّر التشغيل. إذا حسابك يسمح باتّصال واحد، سكّر المشغّلات الثانية وجرّب بعد شوي.",
+           "Can't play this. If your account allows one connection, close other players and try again shortly.")
+    }
     private func hideMsg() { msgL.isHidden = true; retryB.isHidden = true }
+
+    /* ── live: how far behind the live point the picture runs, measured, not guessed:
+       the wall clock against the stream's own clock (a pause, a stall or a rewind adds to it) ── */
+    /// VLC reports a rewind window on this live stream (HLS with a long playlist); a raw TS stream has none
+    private var lvDvr: Bool { live && mv == nil && player.isSeekable && (player.media?.length.intValue ?? 0) > 20_000 }
+    private func lvTrack(_ t: Int32) {
+        let now = Date()
+        defer { lvLastWall = now; lvLastT = t }
+        guard worked, t >= 0, lvLastT >= 0, let w = lvLastWall else { return }
+        if !lvLogged {
+            lvLogged = true
+            NSLog("shoof: live seekable=%d canPause=%d length=%d time=%d", player.isSeekable ? 1 : 0, player.canPause ? 1 : 0, player.media?.length.intValue ?? 0, t)
+        }
+        if lvSkip > 0 { lvSkip -= 1; return }          // our own jump: counted by hand in lvJump / seekEnd
+        let dw = now.timeIntervalSince(w), dt = Double(Int64(t) - Int64(lvLastT)) / 1000
+        if dt < -1 { return }                          // the stream's clock went back by itself: not a delay
+        if dt - dw > 5 && dt - dw > lvBehind + 5 { return }   // a jump far beyond what we were behind: a discontinuity
+        lvBehind = max(0, lvBehind + dw - dt)
+    }
+    private func lvPaint() {
+        guard live else { return }
+        let dvr = lvDvr
+        if backB.isHidden == dvr { backB.isHidden = !dvr; fwdB.isHidden = !dvr; slider.isHidden = !dvr }
+        if dvr && !seeking, let len = player.media?.length.intValue, len > 0 { slider.value = Float(max(0, player.time.intValue)) / Float(len) }
+        let behind = mv == nil && worked && (lvBehind > 12 || lvDropped)
+        let title = behind ? L.t("go_live") : "● " + L.t("live_badge")
+        if liveB.title(for: .normal) != title {
+            UIView.performWithoutAnimation { liveB.setTitle(title, for: .normal); liveB.layoutIfNeeded() }
+            liveB.backgroundColor = behind ? UIColor.white.withAlphaComponent(0.16) : .clear
+            liveB.contentEdgeInsets = behind ? UIEdgeInsets(top: 4, left: 12, bottom: 4, right: 12) : UIEdgeInsets(top: 3, left: 0, bottom: 3, right: 0)
+            liveB.isUserInteractionEnabled = behind
+            liveB.accessibilityTraits = behind ? .button : .staticText
+            liveB.accessibilityLabel = behind ? L.t("go_live") : L.t("live_badge")
+        }
+        let bt = behind && lvBehind > 12 ? "−" + mss(lvBehind) : nil
+        if behindL.text != bt { behindL.text = bt; behindL.isHidden = bt == nil }
+    }
+    private func mss(_ s: Double) -> String {
+        let x = max(0, Int(s.rounded())), h = x / 3600, m = (x % 3600) / 60, ss = x % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, ss) : String(format: "%d:%02d", m, ss)
+    }
+    /// ±10 s inside the window VLC keeps seekable (only shown when there is one)
+    private func lvJump(_ d: Double) {
+        guard lvDvr else { return }
+        let t = Int64(max(0, player.time.intValue)), len = Int64(player.media?.length.intValue ?? 0)
+        let step = d < 0 ? d : min(d, lvBehind)           // forward never past the live point
+        var to = t + Int64(step * 1000); to = max(0, min(len, to))
+        let moved = Double(to - t) / 1000
+        guard abs(moved) >= 1 else { showOverlay(); return }
+        lvBehind = max(0, lvBehind - moved); lvSkip = 3
+        player.time = VLCTime(int: Int32(to))
+        lvPaint(); showOverlay()
+    }
+    /// «Back to live»: the same one stream opened again at the live point (VLC closes the old connection first)
+    @objc private func liveTap() {
+        guard live, mv == nil, lvBehind > 12 || lvDropped else { return }
+        NSLog("shoof: back to live (behind %.0f s)", lvBehind)
+        alt = 0
+        start(at: 0)
+        osd(L.t("live_badge")); showOverlay()
+    }
+
+    /* ── stall guard: the picture stopped while it should play → a nudge at 4 s, then the stream again
+       (live: at the live point; films: the same second) after 10 s live / 15 s films / 25 s before the first frame.
+       Three rebuilds in two minutes → the error with Retry (and the quiet auto-retry) ── */
+    private func guardTick() {
+        guard mv == nil else { wdN = 0; return }
+        let now = Date()
+        // a live pause kept 15 min: let the stream go (the provider's line, the phone's storage); play opens it at live
+        if live, userPaused, !lvDropped, let p = pausedAt, now.timeIntervalSince(p) > 900 {
+            lvDropped = true; player.stop(); NSLog("shoof: live paused 15 min, stream closed")
+            lvPaint()
+        }
+        if !msgL.isHidden {
+            if let s = autoSince {
+                if now.timeIntervalSince(s) > 120 { autoSince = nil; msgL.text = failText; NSLog("shoof: auto retry gave up") }
+                else if now.timeIntervalSince(autoLast) >= 10 {
+                    autoLast = now; alt = 0
+                    NSLog("shoof: auto retry %@ at %.0f", live ? "live" : "vod", resumeAt())
+                    start(at: resumeAt(), quiet: true)
+                }
+            }
+            wdN = 0; return
+        }
+        let st = player.state, t = player.time.intValue
+        let wants = !userPaused && !seeking && !lvDropped && autoSince == nil && st != .paused && st != .stopped && st != .ended && st != .error
+            && urls.indices.contains(k) && !urls[k].isEmpty && UIApplication.shared.applicationState == .active
+        // moving = more than 0.3 s in a second (the 0.2 s hop below does not count as moving)
+        if !wants || abs(Int64(t) - Int64(wdT)) > 300 { wdT = t; wdN = 0; return }
+        wdN += 1
+        if wdN == 4 && worked {
+            NSLog("shoof: stall 4 s (%@ t=%d), nudge", live ? "live" : "vod", t)
+            // hop over a hole; the count goes on if the clock only shows the hop and stays stuck there
+            if !live && player.isSeekable && t > 0 { player.time = VLCTime(int: t + 200) }
+            else { player.play() }
+        }
+        let lim = !worked ? 25 : live ? 10 : 15
+        if wdN >= lim { wdN = 0; heal() }
+    }
+    private func heal(from: Double? = nil) {
+        let now = Date()
+        healHits = healHits.filter { now.timeIntervalSince($0) < 120 }
+        if healHits.count >= 3 {
+            healHits = []
+            NSLog("shoof: 3 heals in 2 min, showing the error")
+            player.stop()
+            fail(auto: everWorked)
+            return
+        }
+        healHits.append(now)
+        let at = live ? 0 : (from ?? resumeAt())
+        NSLog("shoof: heal %@ at %.0f", live ? "live" : "vod", at)
+        osd(L.t("pl_heal"))
+        start(at: at)
+    }
 
     private var resolveReq = 0
     func resolved(_ req: Int, _ n: Int, _ us: [String]) {
@@ -439,6 +612,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         if n != k { lastK = k }
         if !live { subURL = nil; subName = ""; subShift = 0 }   // a file belongs to one title
         epReset()
+        everWorked = false; autoSince = nil; healHits = []; earlyEndAt = -1
         k = n; alt = 0
         start(at: 0)
         if live { host?.js("window.__shoofLive&&window.__shoofLive(\(k))") }
@@ -448,20 +622,39 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
 
     /* ── buttons ── */
     @objc private func playTap() {
+        // a live pause held so long that the stream was let go: play opens it again at the live point
+        if live && lvDropped { alt = 0; start(at: 0); showOverlay(); return }
         let was = player.isPlaying
         if was { player.pause() } else { player.play() }
-        let name = was ? "play.fill" : "pause.fill"
-        playB.setImage(UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .semibold)), for: .normal)
+        userPaused = was; pausedAt = was ? Date() : nil
+        paintPlay(paused: was)
         showOverlay()
         Party.shared.user(self, paused: was)
     }
-    @objc private func backTap() { let to = max(0, currentSeconds() - 10); player.jumpBackward(10); showOverlay(); Party.shared.user(self, pos: to) }
-    @objc private func fwdTap() { let to = currentSeconds() + 10; player.jumpForward(10); showOverlay(); Party.shared.user(self, pos: to) }
+    @objc private func backTap() {
+        if live { lvJump(-10); return }
+        let to = max(0, currentSeconds() - 10); player.jumpBackward(10); showOverlay(); Party.shared.user(self, pos: to)
+    }
+    @objc private func fwdTap() {
+        if live { lvJump(10); return }
+        let to = currentSeconds() + 10; player.jumpForward(10); showOverlay(); Party.shared.user(self, pos: to)
+    }
     @objc private func prevTap() { go(live ? (k - 1 + urls.count) % urls.count : max(0, k - 1)) }
     @objc private func nextTap() { go(live ? (k + 1) % urls.count : min(urls.count - 1, k + 1)) }
-    @objc private func retryTap() { alt = 0; start(at: currentSeconds()) }
+    @objc private func retryTap() { autoSince = nil; healHits = []; alt = 0; start(at: resumeAt()) }
     @objc private func seekStart() { seeking = true; hideAt = .distantFuture }
     @objc private func seekEnd() {
+        if live {      // the rewind window of a live stream (the bar is shown only when VLC has one)
+            if lvDvr, let len = player.media?.length.intValue, len > 0 {
+                let t = max(0, player.time.intValue), to = Int32(Double(len) * Double(slider.value))
+                var moved = Double(Int64(to) - Int64(t)) / 1000
+                if moved > lvBehind { moved = lvBehind }            // never past the live point
+                lvBehind = max(0, lvBehind - moved); lvSkip = 3
+                player.time = VLCTime(int: Int32(Int64(t) + Int64(moved * 1000)))
+                lvPaint()
+            }
+            seeking = false; showOverlay(); return
+        }
         let d = player.media?.length.intValue ?? 0
         if d > 0 {
             let from = currentSeconds(), to = Double(d) * Double(slider.value)
@@ -570,7 +763,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         items.append((tr("الصورة", "Picture") + ": " + fitName, false, { [weak self] in self?.fitMenu() }))
         items.append((tr("حجم الترجمة", "Subtitle size") + ": " + cueName, false, { [weak self] in self?.cueMenu() }))
         let left = sleepAt.map { max(1, Int(ceil($0.timeIntervalSinceNow / 60))) }
-        items.append((tr("مؤقّت النوم", "Sleep timer") + ": " + (left.map { tr("بعد \($0) دقيقة", "in \($0) min") } ?? tr("طافي", "Off")), false, { [weak self] in self?.sleepMenu() }))
+        items.append((tr("مؤقّت النوم", "Sleep timer") + ": " + (left.map { L.arCount(tr("بعد \($0) دقيقة", "in \($0) min")) } ?? tr("طافي", "Off")), false, { [weak self] in self?.sleepMenu() }))
         sheet(tr("الإعدادات", "Settings"), items)
     }
     private func speedName(_ r: Float) -> String { r == 1 ? "1×" : String(format: "%g×", r) }
@@ -754,6 +947,9 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         NSLog("shoof: mv open screens=%d", n)
         mvB.setImage(UIImage(systemName: "rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
         backB.superview?.isHidden = true; tracksB.isHidden = true; audioB.isHidden = true; setB.isHidden = true
+        slider.isHidden = true; behindL.isHidden = true; lvBehind = 0; lvDropped = false; userPaused = false; pausedAt = nil
+        UIView.performWithoutAnimation { liveB.setTitle("● " + L.t("live_badge"), for: .normal) }
+        liveB.backgroundColor = .clear; liveB.isUserInteractionEnabled = false; liveB.accessibilityTraits = .staticText; liveB.accessibilityLabel = L.t("live_badge")
         mvFill(0, n)
         osd(tr("\(n) شاشات — اضغط على شاشة حتى تسمع صوتها", "\(n) screens — tap one to hear it"))
     }
@@ -946,6 +1142,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         report(force: true)
         if kidsLeft >= 0 || watched > 0 { host?.js("window.__shoofKids&&window.__shoofKids(\(Int(watched)),\(kidsOver ? 1 : 0))"); watched = 0 }
         timer?.invalidate(); timer = nil
+        guardT?.invalidate(); guardT = nil; autoSince = nil
         sleepT?.invalidate(); osdT?.invalidate()
         mv?.forEach { $0.p.stop() }; mv = nil
         player.stop()
@@ -1071,7 +1268,8 @@ extension PlayerVC {
     func partySetPaused(_ p: Bool) {
         guard !live, mv == nil else { return }
         if p { if player.isPlaying { player.pause() } } else if !player.isPlaying { player.play() }
-        playB.setImage(UIImage(systemName: p ? "play.fill" : "pause.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 34, weight: .semibold)), for: .normal)
+        userPaused = p; pausedAt = p ? Date() : nil
+        paintPlay(paused: p)
         showOverlay()
     }
     /// another episode of the open show (by id on the same server, else by season / episode)

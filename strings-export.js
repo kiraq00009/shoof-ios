@@ -12,6 +12,8 @@ ctx.I18N.set('en', true);
 const src = fs.readFileSync(path.join(root, 'public/js/i18n.js'), 'utf8');
 const enBlock = src.slice(src.indexOf('L.en = {'), src.indexOf('\n  };', src.indexOf('L.en = {')));
 const keys = [...new Set([...enBlock.matchAll(/(?:^|[\s,{])([a-z_][a-z0-9_]*)\s*:/g)].map(m => m[1]))];
+// keys merged in later blocks («(function (X) {…})({ en: {…} })», quoted or not): the player's screen-reader names etc.
+for (const m of src.matchAll(/^\s+en: \{(.*)\},?\s*$/gm)) for (const k of m[1].matchAll(/(?:^|[\s,{])["']?([a-z_][a-z0-9_]*)["']?\s*:/g)) if (!keys.includes(k[1])) keys.push(k[1]);
 for (const l of I.list()) {
   I.set(l.code, true); const d = { _name: l.name, _dir: I.dir };
   for (const k of keys) { const v = I.t(k); if (v !== k) d[k] = v; }
