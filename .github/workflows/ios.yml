@@ -40,6 +40,7 @@ jobs:
       - name: Touch test (player buttons come back, close works)
         run: |
           mkdir -p shots
+          (xcrun simctl spawn $UDID log stream --style compact --predicate 'eventMessage CONTAINS "shoof:"' > shots/ui-app.log 2>&1 &)
           xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -destination "id=$UDID" -derivedDataPath sd CODE_SIGNING_ALLOWED=NO $ARCHX test-without-building > ui.log 2>&1 && echo "UI=0" >> $GITHUB_ENV || echo "UI=1" >> $GITHUB_ENV
           grep -E "Test Case|error|XCTAssert|passed|failed" ui.log | tail -40 | tee shots/uitest.txt
       - name: Run + screenshots

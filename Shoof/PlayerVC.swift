@@ -566,15 +566,15 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let wants = !userPaused && !seeking && !lvDropped && autoSince == nil && st != .paused && st != .stopped && st != .ended && st != .error
             && urls.indices.contains(k) && !urls[k].isEmpty && UIApplication.shared.applicationState == .active
         // moving = more than 0.3 s in a second (the 0.2 s hop below does not count as moving)
-        if !wants || abs(Int64(t) - Int64(wdT)) > 300 { wdT = t; wdN = 0; return }
+        // any tick of the clock counts as moving (a slow phone still plays); only a clock frozen in place is a stall
+        if !wants || t != wdT { wdT = t; wdN = 0; return }
         wdN += 1
         if wdN == 4 && worked {
             NSLog("shoof: stall 4 s (%@ t=%d), nudge", live ? "live" : "vod", t)
             // hop over a hole; the count goes on if the clock only shows the hop and stays stuck there
-            if !live && player.isSeekable && t > 0 { player.time = VLCTime(int: t + 200) }
-            else { player.play() }
+            player.play()
         }
-        let lim = !worked ? 25 : live ? 10 : 15
+        let lim = !worked ? 25 : live ? 10 : 20
         if wdN >= lim { wdN = 0; heal() }
     }
     private func heal(from: Double? = nil) {
