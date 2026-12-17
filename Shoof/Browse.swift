@@ -95,7 +95,11 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         g.enter(); Api.call("/api/hero?lang=" + L.lang) { [weak self] st, j in
             self?.hero = ((j["items"] as? [[String: Any]]) ?? []).compactMap { h in (h["it"] as? [String: Any]).flatMap { Item($0, type: h["t"] as? String ?? "vod") } }.filter(okItem)
             if st != 200 { self?.err = Accounts.errorText(j) }
-            g.leave()
+            if Store.kidsMode || Api.kind == "m3u" { g.leave(); return }
+            HeroPicks.find { picks in   // the owner's picks (panel) first
+                if let s = self, !picks.isEmpty { let ks = Set(picks.map { $0.type + ":" + $0.id }); s.hero = picks + s.hero.filter { !ks.contains($0.type + ":" + $0.id) } }
+                g.leave()
+            }
         }
         g.enter(); Api.call("/api/items?type=vod&off=0&lim=30") { [weak self] st, j in
             self?.vod = items(j, "vod")
@@ -269,7 +273,8 @@ final class GridVC: UIViewController, UICollectionViewDataSource, UICollectionVi
     private var kindLists: [[(id: String, name: String)]] = []
     private var cv: UICollectionView!
     private let state = StateView()
-    init(type: String) { self.type = type; super.init(nibName: nil, bundle: nil) }
+    let startCat: String?
+    init(type: String, startCat: String? = nil) { self.type = type; self.startCat = startCat; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
@@ -305,12 +310,13 @@ final class GridVC: UIViewController, UICollectionViewDataSource, UICollectionVi
             let lock = Store.kidsMode || Store.lockAdult
             var C: [(id: String, name: String)] = [("", L.t("all_new"))]
             if !Store.favs(s.type).isEmpty { C.append(("~fav", "★ " + L.t("fav_list"))) }
+            let hid = Hidden.of(s.type)
             for c in (j["items"] as? [[String: Any]]) ?? [] {
-                let n = c["name"] as? String ?? ""
-                if lock && isAdult(n) { continue }
-                C.append(("\(c["id"] ?? "")", n))
+                let n = c["name"] as? String ?? "", id = "\(c["id"] ?? "")"
+                if lock && isAdult(n) || (hid.contains(id) && id != s.startCat) { continue }
+                C.append((id, n))
             }
-            s.setKinds(s.type, C, 0)
+            s.setKinds(s.type, C, s.startCat.flatMap { sc in C.firstIndex { $0.id == sc } } ?? 0)
         }
     }
     /// the whole list stays the first kind; the others only when the account has many sections of several kinds

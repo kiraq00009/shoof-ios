@@ -231,8 +231,8 @@ final class MainTabs: UITabBarController {
         viewControllers = [
             make(HomeVC(), L.t("home"), "house"),
             make(LiveVC(), L.t("live"), "dot.radiowaves.left.and.right"),
-            make(GridVC(type: "vod"), L.t("movies"), "film"),
-            make(GridVC(type: "series"), L.t("series"), "tv"),
+            make(RowsVC(type: "vod"), L.t("movies"), "film"),
+            make(RowsVC(type: "series"), L.t("series"), "tv"),
             make(SettingsVC(), L.t("settings"), "gearshape")
         ]
         view.backgroundColor = Theme.bg
