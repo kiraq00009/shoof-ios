@@ -140,6 +140,7 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
 
     /// plays a channel here (its addresses come from the engine; a refused one moves to the next)
     func play(_ c: Item) {
+        AppleVC.endPip()          // one stream per line: a film in the small window stops first
         stopMedia()
         req += 1; let my = req
         ch = c; playing = true; didFail = false; urls = []; u = 0; ua = ""; healHits = []

@@ -833,6 +833,15 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
             }))
         }
         items.append((tr("معلومات الوسائط", "Media info"), false, { [weak self] in self?.mediaInfo() }))
+        // the same title in Apple's player, from this second: picture-in-picture and AirPlay
+        var o2 = o; o2["epIndex"] = k
+        if !live && mv == nil && AppleVC.suits(o2) {
+            items.append(("📺 " + tr("صورة داخل صورة وإير بلاي (مشغّل أبل)", "Picture-in-picture & AirPlay (Apple player)"), false, { [weak self] in
+                guard let s = self, let h = s.host else { return }
+                var o3 = s.o; o3["epIndex"] = s.k; o3["startAt"] = s.resumeAt(); o3["engine"] = "apple"
+                s.close(then: { h.openPlayer(o3) })
+            }))
+        }
         sheet(tr("الإعدادات", "Settings"), items)
     }
     private func speedName(_ r: Float) -> String { r == 1 ? "1×" : String(format: "%g×", r) }

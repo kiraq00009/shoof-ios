@@ -237,7 +237,7 @@ final class AddAccountVC: UIViewController, UITextFieldDelegate, UITextViewDeleg
 
 /* ═══════════ settings ═══════════ */
 final class SettingsVC: UITableViewController {
-    private enum Row { case info(String, String), pass, stats, account(Int), add, refresh, doctor, downloads, party, autoNext, lock, pin, kids, kidsLimit, language, clear, version }
+    private enum Row { case info(String, String), pass, stats, engine, account(Int), add, refresh, doctor, downloads, party, autoNext, lock, pin, kids, kidsLimit, language, clear, version }
     private var sections: [(title: String, rows: [Row])] = []
     private var busy = false
     private var passShown = false
@@ -288,7 +288,7 @@ final class SettingsVC: UITableViewController {
         S.append((L.t("cs_t"), [.stats]))
         loadCounts()
         S.append((L.t("accounts"), Accounts.list.indices.map { Row.account($0) } + [.add]))
-        S.append((L.t("player_set"), [.autoNext, .downloads]))
+        S.append((L.t("player_set"), [.autoNext, .engine, .downloads]))
         S.append((L.t("party_t"), [.party]))
         S.append((L.t("rf_t"), [.refresh, .doctor]))
         S.append((L.t("kids_pf"), [.lock, .pin, .kids] + (Store.kidsMode ? [.kidsLimit] : [])))
@@ -396,6 +396,10 @@ final class SettingsVC: UITableViewController {
         }
         switch sections[ip.section].rows[ip.row] {
         case .info(let k, let v): c.textLabel?.text = k; c.detailTextLabel?.text = v; c.selectionStyle = .none
+        case .engine:
+            c.textLabel?.text = (L.lang == "ar") ? "محرّك التشغيل" : "Playback engine"
+            c.detailTextLabel?.text = Engines.choice == "vlc" ? "VLC" : ((L.lang == "ar") ? "مشغّل أبل" : "Apple player")
+            c.imageView?.image = tileIcon("play.rectangle.fill", SettingsVC.cOrange); c.accessoryType = .disclosureIndicator
         case .pass:
             c.textLabel?.text = L.t("pi_pass")
             c.detailTextLabel?.text = passShown ? (Accounts.current?["pass"] as? String ?? "") : "••••••••"
@@ -493,6 +497,18 @@ final class SettingsVC: UITableViewController {
         t.deselectRow(at: ip, animated: true)
         switch sections[ip.section].rows[ip.row] {
         case .downloads: navigationController?.pushViewController(DlVC(), animated: true)
+        case .engine:
+            let ar = L.lang == "ar"
+            let a = UIAlertController(title: ar ? "محرّك التشغيل" : "Playback engine",
+                                      message: ar ? "مشغّل أبل: للأفلام والحلقات اللي يشغّلها (صورة داخل صورة، إير بلاي، أخفّ على البطّاريّة)، و«في إل سي» للباقي والبثّ المباشر. اللي ما يشتغل بأبل يرجع لـ«في إل سي» بنفس الثانية ويتذكّره. أدوات «في إل سي» (ملفّ ترجمة، صوت ليلي، مؤقّت النوم، القفل) ما موجودة بمشغّل أبل."
+                                                  : "Apple player: for the films and episodes it plays (picture-in-picture, AirPlay, easier on the battery), VLC for the rest and for live. Anything it can't play moves to VLC from the same second, and is remembered. VLC's tools (subtitle file, night sound, sleep timer, lock) are not in Apple's player.",
+                                      preferredStyle: .actionSheet)
+            for (v, n) in [("vlc", ar ? "في إل سي (الأساسي)" : "VLC (default)"), ("auto", ar ? "مشغّل أبل للي يشغّله" : "Apple player where it plays")] {
+                a.addAction(UIAlertAction(title: (Engines.choice == v ? "✓ " : "") + n, style: .default) { [weak self] _ in Engines.choice = v; self?.build() })
+            }
+            a.addAction(UIAlertAction(title: L.t("cancel"), style: .cancel))
+            if let pc = a.popoverPresentationController, let cell = t.cellForRow(at: ip) { pc.sourceView = cell; pc.sourceRect = cell.bounds }
+            present(a, animated: true)
         case .doctor: navigationController?.pushViewController(DoctorVC(), animated: true)
         case .party: navigationController?.pushViewController(PartyVC(), animated: true)
         case .account(let k):
