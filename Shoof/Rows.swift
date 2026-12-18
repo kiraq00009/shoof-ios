@@ -13,7 +13,7 @@ final class RowsVC: UIViewController, UICollectionViewDataSource, UICollectionVi
     private var rows: [Row] = []
     private var all: [(id: String, name: String)] = []
     private var cats: [(id: String, name: String)] = []
-    private var next = 0, busy = false, token = 0
+    private var nxt = 0, busy = false, token = 0
     private var cv: UICollectionView!
     private let state = StateView()
     init(type: String) { self.type = type; super.init(nibName: nil, bundle: nil) }
@@ -42,7 +42,7 @@ final class RowsVC: UIViewController, UICollectionViewDataSource, UICollectionVi
 
     private func load() {
         token += 1; let my = token
-        rows = []; next = 0; busy = false; cv.reloadData(); state.loading()
+        rows = []; nxt = 0; busy = false; cv.reloadData(); state.loading()
         Api.call("/api/cats?type=" + type) { [weak self] st, j in
             guard let s = self, my == s.token else { return }
             if st != 200 { s.state.failed(Accounts.errorText(j)); return }
@@ -61,12 +61,12 @@ final class RowsVC: UIViewController, UICollectionViewDataSource, UICollectionVi
     }
     /// eight more rows each time the bottom comes near; one call at a time
     private func more() {
-        if busy || next >= cats.count { return }
+        if busy || nxt >= cats.count { return }
         busy = true
-        let my = token, end = min(cats.count, next + 8)
+        let my = token, end = min(cats.count, nxt + 8)
         func one(_ k: Int) {
             guard my == token else { return }
-            if k >= end { next = end; busy = false; return }
+            if k >= end { nxt = end; busy = false; return }
             let c = cats[k]
             Api.call("/api/items?type=\(type)&cat=\(Api.q(c.id))&off=0&lim=24") { [weak self] st, j in
                 guard let s = self, my == s.token else { return }
@@ -75,7 +75,7 @@ final class RowsVC: UIViewController, UICollectionViewDataSource, UICollectionVi
                 one(k + 1)
             }
         }
-        one(next)
+        one(nxt)
     }
     func scrollViewDidScroll(_ sv: UIScrollView) {
         if sv.contentSize.height - (sv.contentOffset.y + sv.bounds.height) < 900 { more() }
