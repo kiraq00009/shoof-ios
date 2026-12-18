@@ -1,6 +1,9 @@
 import UIKit
 import MobileVLCKit
 import UniformTypeIdentifiers
+import MediaPlayer
+import AVFoundation
+import Network
 
 /*
  * Shoof's player on iPhone (VLC: plays HLS, TS, MKV, MP4, AVI …).
@@ -53,6 +56,17 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private var viewTap: UITapGestureRecognizer!
     /// a clear sheet over the picture: the touches land here, never on VLC's own video view (which keeps them for itself)
     private let catcher = UIView()
+    /* touch lock, the edge drags (brightness left, volume right), hold for 2×, pinch for the picture fit,
+       the lock-screen controls, the network watch, the media facts and the playback report */
+    private let lockB = UIButton(type: .system), unlockB = UIButton(type: .system)
+    private var locked = false, unlockTok = 0
+    private var panSide = 0, panFrom: Float = 0
+    private let volView = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 1, height: 1))
+    private var holdRate: Float = 0
+    private var netMon: NWPathMonitor?, netDown = false
+    private var mSeekAt = Date.distantPast
+    private var mOpen = Date(), mFirst: Double = -1, mStalls = 0, mStallMs: Double = 0, mStallAt: Date?, mFail = "", mWatch: Double = 0, mSent = false
+    private var rdBytes: Int32 = -1, rdAt = Date(), rdBps: Double = 0
 
     private let live: Bool
     private var names: [String] = []           // channel names or episode titles
@@ -148,6 +162,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         overlay.addGestureRecognizer(ovTap)       // the dimmed sheet itself: a tap on it hides the buttons again
         // drag the picture down to close (a pan, not a swipe: it also catches slow drags)
         let down = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:))); down.delegate = self; down.cancelsTouchesInView = false
+        down.maximumNumberOfTouches = 1       // two fingers are the pinch
         view.addGestureRecognizer(down)
         UIApplication.shared.isIdleTimerDisabled = true
         PlayerVC.current = self
@@ -155,6 +170,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         graceFrom = Date()
         start(at: at0)
         Party.shared.opened(self, at: at0)      // watch-together: tell the room
+        buildExtras()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
         guardT = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.guardTick() }
     }
@@ -211,8 +227,9 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         padB.isHidden = !live || ids.isEmpty
         listB.isHidden = !(live && urls.count > 1)
         mvB.isHidden = !(live && urls.count > 1 && lineMax >= 2)
-        let tools = UIStackView(arrangedSubviews: [padB, mvB, listB, tracksB, audioB, setB]); tools.spacing = 6; tools.translatesAutoresizingMaskIntoConstraints = false
-        [padB, mvB, listB, setB, audioB].forEach { $0.widthAnchor.constraint(equalToConstant: 44).isActive = true; $0.heightAnchor.constraint(equalToConstant: 44).isActive = true }
+        icon(lockB, "lock", 20, #selector(lockTap)); lockB.accessibilityLabel = tr("اقفل الشاشة", "Lock the screen")
+        let tools = UIStackView(arrangedSubviews: [padB, mvB, listB, tracksB, audioB, lockB, setB]); tools.spacing = 6; tools.translatesAutoresizingMaskIntoConstraints = false
+        [padB, mvB, listB, setB, audioB, lockB].forEach { $0.widthAnchor.constraint(equalToConstant: 44).isActive = true; $0.heightAnchor.constraint(equalToConstant: 44).isActive = true }
         [close, tools, head].forEach { overlay.addSubview($0) }
         osdL.textColor = .white; osdL.font = .systemFont(ofSize: 15, weight: .bold); osdL.textAlignment = .center
         osdL.backgroundColor = UIColor.black.withAlphaComponent(0.6); osdL.layer.cornerRadius = 10; osdL.clipsToBounds = true
@@ -329,6 +346,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         badges.isHidden = badges.arrangedSubviews.isEmpty
     }
     private func showOverlay() {
+        if locked { return }
         if overlay.isHidden { overlay.alpha = 0; overlay.isHidden = false; UIView.animate(withDuration: 0.18) { self.overlay.alpha = 1 } }
         hideAt = Date().addingTimeInterval(5)
     }
@@ -336,8 +354,10 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         guard !overlay.isHidden else { return }
         UIView.animate(withDuration: 0.25, animations: { self.overlay.alpha = 0 }) { _ in if self.overlay.alpha == 0 { self.overlay.isHidden = true; self.overlay.alpha = 1 } }
     }
-    @objc private func tapped() { if overlay.isHidden || overlay.alpha < 1 { showOverlay() } else { hideOverlay() } }
+    @objc private func tapped() { if locked { flashUnlock(); return }; if overlay.isHidden || overlay.alpha < 1 { showOverlay() } else { hideOverlay() } }
     @objc private func doubleTapped(_ g: UITapGestureRecognizer) {
+        if locked { flashUnlock(); return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let fwd = g.location(in: view).x > view.bounds.midX
         if live && lvDvr { lvJump(fwd ? 10 : -10); osd(fwd ? "» 10" : "10 «"); return }
         guard !live, mv == nil else { tapped(); return }
@@ -414,7 +434,8 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
 
     private func tick() {
         if mv != nil { mvTick(); return }
-        if player.isPlaying { watched += 0.5 }
+        if player.isPlaying { watched += 0.5; mWatch += 0.5 }
+        mRead()
         if kidsLeft >= 0 && watched >= kidsLeft && !kidsOver { kidsOver = true; closeTap(); return }
         if !overlay.isHidden, Date() > hideAt, player.isPlaying, !seeking { hideOverlay() }
         if overlay.isHidden && !player.isPlaying && worked && (player.state == .paused || player.state == .error || player.state == .stopped) { showOverlay() }
@@ -428,6 +449,8 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         if !worked && (moving || (st == .playing && (t > 0 || live))) {
             worked = true; everWorked = true
             hideMsg(); spinner.stopAnimating()
+            if mFirst < 0 { mFirst = Date().timeIntervalSince(mOpen) }
+            mFail = ""
             if autoSince != nil { NSLog("shoof: auto retry worked"); autoSince = nil }
             if let u = urls[k].indices.contains(alt) ? urls[k][alt] : nil {
                 host?.js("window.__shoofWorked&&window.__shoofWorked(" + WebVC.jsString(u) + ")")
@@ -438,6 +461,17 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         if !live && worked && t > 0 && st != .error && st != .ended && st != .stopped { lastGood = Double(t) / 1000 }
         // a quiet retry is running under the message: its own failures wait for the next try (guardTick)
         let quietRetry = autoSince != nil || !msgL.isHidden
+        // a stall: the clock stood still 2 s or more while it should play. A jump of the clock is a seek: its own wait
+        // (and the first seconds after the picture) do not count
+        if lastTimeMs >= 0 && abs(Int(t) - Int(lastTimeMs)) > 2500 { mSeekAt = Date() }
+        let playingState = st == .playing || st == .buffering
+        if worked && !moving && playingState && !userPaused && !seeking && mFirst >= 0 && Date().timeIntervalSince(mOpen) > mFirst + 3 && Date().timeIntervalSince(mSeekAt) > 4 {
+            if mStallAt == nil { mStallAt = Date() }
+        } else if let a = mStallAt {
+            let ms = Date().timeIntervalSince(a) * 1000
+            if moving && ms >= 2000 && Date().timeIntervalSince(mSeekAt) > 4 { mStalls += 1; mStallMs += ms }
+            mStallAt = nil
+        }
         switch st {
         case .playing:
             if live { spinner.stopAnimating() }
@@ -493,6 +527,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     /// the message and its Retry stay, and the player quietly tries again every 10 s for two minutes
     private func fail(auto: Bool = false) {
         spinner.stopAnimating()
+        mFail = netDown ? "net" : auto ? "net" : "other"
         if auto && autoSince == nil { autoSince = Date(); autoLast = Date(); NSLog("shoof: line dropped, auto retry on") }
         msgL.text = autoSince != nil ? L.t("p_err_net") : failText
         msgL.isHidden = false; retryB.isHidden = false
@@ -634,6 +669,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
             host?.js("window.__shoofResolve&&window.__shoofResolve(\(resolveReq),\(n))"); return
         }
         report(force: true)
+        if n != k { mSend(); mBegin() }
         if n != k { lastK = k }
         if !live { subURL = nil; subName = ""; subShift = 0 }   // a file belongs to one title
         epReset()
@@ -789,6 +825,14 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         items.append((tr("حجم الترجمة", "Subtitle size") + ": " + cueName, false, { [weak self] in self?.cueMenu() }))
         let left = sleepAt.map { max(1, Int(ceil($0.timeIntervalSinceNow / 60))) }
         items.append((tr("مؤقّت النوم", "Sleep timer") + ": " + (left.map { L.arCount(tr("بعد \($0) دقيقة", "in \($0) min")) } ?? tr("طافي", "Off")), false, { [weak self] in self?.sleepMenu() }))
+        if isEp {
+            items.append((tr("الحلقة التالية تلقائيًّا", "Auto-play next episode") + ": " + (autoNext ? tr("شغّال", "On") : tr("طافي", "Off")), false, { [weak self] in
+                guard let s = self else { return }
+                s.autoNext.toggle(); Store.autoNext = s.autoNext
+                s.osd(s.tr("الحلقة التالية تلقائيًّا: ", "Auto-play next: ") + (s.autoNext ? s.tr("شغّال", "On") : s.tr("طافي", "Off")))
+            }))
+        }
+        items.append((tr("معلومات الوسائط", "Media info"), false, { [weak self] in self?.mediaInfo() }))
         sheet(tr("الإعدادات", "Settings"), items)
     }
     private func speedName(_ r: Float) -> String { r == 1 ? "1×" : String(format: "%g×", r) }
@@ -971,7 +1015,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         mv = slots; mvLayout(); mvSetFocus(0)
         NSLog("shoof: mv open screens=%d", n)
         mvB.setImage(UIImage(systemName: "rectangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
-        backB.superview?.isHidden = true; tracksB.isHidden = true; audioB.isHidden = true; setB.isHidden = true
+        backB.superview?.isHidden = true; tracksB.isHidden = true; audioB.isHidden = true; setB.isHidden = true; lockB.isHidden = true
         slider.isHidden = true; behindL.isHidden = true; lvBehind = 0; lvDropped = false; userPaused = false; pausedAt = nil
         UIView.performWithoutAnimation { liveB.setTitle("● " + L.t("live_badge"), for: .normal) }
         liveB.backgroundColor = .clear; liveB.isUserInteractionEnabled = false; liveB.accessibilityTraits = .staticText; liveB.accessibilityLabel = L.t("live_badge")
@@ -1055,7 +1099,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         mvBox.subviews.forEach { $0.removeFromSuperview() }; mvBox.removeFromSuperview()
         video.isHidden = false
         mvB.setImage(UIImage(systemName: "square.grid.2x2", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)), for: .normal)
-        backB.superview?.isHidden = false; tracksB.isHidden = false; audioB.isHidden = false; setB.isHidden = false
+        backB.superview?.isHidden = false; tracksB.isHidden = false; audioB.isHidden = false; setB.isHidden = false; lockB.isHidden = false
         k = keep >= 0 ? keep : k; alt = 0
         start(at: 0)
         host?.js("window.__shoofLive&&window.__shoofLive(\(k))")
@@ -1157,6 +1201,20 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private func epReset() { introDone = false; nextState = 0; seekAt = nil; introB.isHidden = true; nextBox.isHidden = true }
 
     @objc private func dragged(_ g: UIPanGestureRecognizer) {
+        if locked || holdRate > 0 { return }
+        // a drag that starts at the left edge sets the brightness, at the right edge the volume; elsewhere down closes
+        if g.state == .began {
+            let x = g.location(in: view).x, w = view.bounds.width
+            panSide = mv != nil ? 0 : x < w * 0.1 ? 1 : x > w * 0.9 ? 2 : 0
+            panFrom = panSide == 1 ? Float(UIScreen.main.brightness) : AVAudioSession.sharedInstance().outputVolume
+        }
+        if panSide != 0 {
+            let v = max(0, min(1, panFrom - Float(g.translation(in: view).y / max(200, view.bounds.height * 0.8))))
+            if panSide == 1 { UIScreen.main.brightness = CGFloat(v); osd("☀︎ " + tr("السطوع", "Brightness") + " \(Int(v * 100))%") }
+            else if let sl = volSlider() { sl.value = v; osd("🔊 " + tr("الصوت", "Volume") + " \(Int(v * 100))%") }
+            if g.state == .ended || g.state == .cancelled { panSide = 0 }
+            return
+        }
         guard g.state == .ended else { return }
         let d = g.translation(in: view), v = g.velocity(in: view)
         if d.y > 70 && abs(d.x) < d.y && (d.y > 160 || v.y > 300) { if SelfTest.on { SelfTest.log("ui: drag down closes") }; closeTap() }
@@ -1165,6 +1223,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private func close(then: (() -> Void)?) {
         if PlayerVC.current === self { PlayerVC.current = nil }
         report(force: true)
+        mSend(); extrasClose()
         if kidsLeft >= 0 || watched > 0 { host?.js("window.__shoofKids&&window.__shoofKids(\(Int(watched)),\(kidsOver ? 1 : 0))"); watched = 0 }
         timer?.invalidate(); timer = nil
         guardT?.invalidate(); guardT = nil; autoSince = nil
@@ -1321,5 +1380,178 @@ extension PlayerVC {
     func partyClose(_ then: @escaping () -> Void) {
         if let pv = presentedViewController { pv.dismiss(animated: false) { [weak self] in self?.partyClose(then) }; return }
         close(then: then)
+    }
+}
+
+
+/* ═══════════ 0.13: touch lock, gestures, lock-screen controls, network watch, media facts, playback report ═══════════ */
+extension PlayerVC {
+    fileprivate func buildExtras() {
+        // the lock: everything sleeps but this small key, shown for 3 s on any touch
+        icon(unlockB, "lock.fill", 22, #selector(unlockTap)); unlockB.accessibilityLabel = tr("افتح القفل", "Unlock")
+        unlockB.backgroundColor = UIColor.black.withAlphaComponent(0.55); unlockB.layer.cornerRadius = 26; unlockB.isHidden = true
+        view.addSubview(unlockB)
+        NSLayoutConstraint.activate([unlockB.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                                     unlockB.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+                                     unlockB.widthAnchor.constraint(equalToConstant: 52), unlockB.heightAnchor.constraint(equalToConstant: 52)])
+        // the phone's own volume, moved by the right-edge drag (off screen, never seen)
+        volView.alpha = 0.01; volView.isUserInteractionEnabled = false; view.addSubview(volView)
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:))); hold.minimumPressDuration = 0.45; hold.delegate = self
+        catcher.addGestureRecognizer(hold)
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))); pinch.delegate = self
+        catcher.addGestureRecognizer(pinch)
+        remoteOn()
+        watchNet()
+        mBegin()
+    }
+    fileprivate func extrasClose() {
+        netMon?.cancel(); netMon = nil
+        let c = MPRemoteCommandCenter.shared()
+        [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.skipForwardCommand, c.skipBackwardCommand, c.nextTrackCommand, c.previousTrackCommand].forEach { $0.removeTarget(nil) }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    /* ── touch lock ── */
+    @objc fileprivate func lockTap() {
+        locked = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        overlay.isHidden = true
+        osd(tr("الشاشة مقفولة", "Screen locked"))
+        flashUnlock()
+    }
+    @objc fileprivate func unlockTap() {
+        locked = false; unlockB.isHidden = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        showOverlay()
+    }
+    fileprivate func flashUnlock() {
+        unlockTok += 1; let my = unlockTok
+        unlockB.isHidden = false; view.bringSubviewToFront(unlockB)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in if let s = self, s.unlockTok == my { s.unlockB.isHidden = true } }
+    }
+
+    /* ── hold for 2×, pinch for the picture ── */
+    @objc fileprivate func held(_ g: UILongPressGestureRecognizer) {
+        guard !locked, !live, mv == nil, Party.shared.code == nil else { return }
+        if g.state == .began, player.isPlaying {
+            holdRate = rate; player.rate = 2
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            osdL.text = "   2× ▸▸   "; osdL.isHidden = false; osdT?.invalidate()
+        } else if g.state == .ended || g.state == .cancelled || g.state == .failed {
+            if holdRate > 0 { player.rate = holdRate; holdRate = 0; osdL.isHidden = true }
+        }
+    }
+    @objc fileprivate func pinched(_ g: UIPinchGestureRecognizer) {
+        guard !locked, mv == nil, g.state == .ended else { return }
+        let to = g.scale > 1.15 ? "cover" : g.scale < 0.87 ? "contain" : fit
+        guard to != fit else { return }
+        fit = to; pref("fit", to); applyFit(); osd(fitName)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+    fileprivate func volSlider() -> UISlider? { volView.subviews.first { $0 is UISlider } as? UISlider }
+
+    /* ── lock screen and Control Centre: the title, the time, play / pause, ±10 s, the next episode ── */
+    fileprivate func remoteOn() {
+        let c = MPRemoteCommandCenter.shared()
+        c.playCommand.addTarget { [weak self] _ in guard let s = self else { return .commandFailed }; if !s.player.isPlaying { s.playTap() }; return .success }
+        c.pauseCommand.addTarget { [weak self] _ in guard let s = self else { return .commandFailed }; if s.player.isPlaying { s.playTap() }; return .success }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in guard let s = self else { return .commandFailed }; s.playTap(); return .success }
+        c.skipForwardCommand.preferredIntervals = [10]; c.skipBackwardCommand.preferredIntervals = [10]
+        c.skipForwardCommand.isEnabled = !live; c.skipBackwardCommand.isEnabled = !live
+        c.skipForwardCommand.addTarget { [weak self] _ in self?.fwdTap(); return .success }
+        c.skipBackwardCommand.addTarget { [weak self] _ in self?.backTap(); return .success }
+        let many = urls.count > 1
+        c.nextTrackCommand.isEnabled = many; c.previousTrackCommand.isEnabled = many
+        c.nextTrackCommand.addTarget { [weak self] _ in self?.nextTap(); return .success }
+        c.previousTrackCommand.addTarget { [weak self] _ in self?.prevTap(); return .success }
+    }
+    fileprivate func nowPlaying() {
+        var i: [String: Any] = [MPMediaItemPropertyTitle: titleL.text ?? "", MPNowPlayingInfoPropertyIsLiveStream: live,
+                                MPNowPlayingInfoPropertyPlaybackRate: player.isPlaying ? Double(rate) : 0.0]
+        if let sub = subL.text, !sub.isEmpty { i[MPMediaItemPropertyArtist] = sub }
+        if !live {
+            let d = Double(player.media?.length.intValue ?? 0) / 1000
+            if d > 0 { i[MPMediaItemPropertyPlaybackDuration] = d; i[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentSeconds() }
+        }
+        if let im = thumb.image { i[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: im.size) { _ in im } }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = i
+    }
+
+    /* ── the network: gone → said once; back → the error's Retry by itself (never a second open while one plays) ── */
+    fileprivate func watchNet() {
+        let m = NWPathMonitor()
+        m.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let s = self else { return }
+                let up = path.status == .satisfied
+                if !up && !s.netDown { s.netDown = true; s.osd(s.tr("انقطع الإنترنت", "No internet")) }
+                else if up && s.netDown {
+                    s.netDown = false
+                    NSLog("shoof: network back")
+                    if !s.msgL.isHidden && !s.retryB.isHidden { s.osd(s.tr("رجع الإنترنت", "Back online")); s.retryTap() }
+                }
+            }
+        }
+        m.start(queue: DispatchQueue.global(qos: .utility))
+        netMon = m
+    }
+
+    /* ── the download speed, from what VLC really read ── */
+    fileprivate func mRead() {
+        guard let md = player.media else { return }
+        let b = md.statistics.readBytes, now = Date()
+        if rdBytes >= 0 && b >= rdBytes {
+            let dt = now.timeIntervalSince(rdAt)
+            if dt >= 1.5 { rdBps = Double(b - rdBytes) * 8 / dt; rdBytes = b; rdAt = now }
+        } else { rdBytes = b; rdAt = now }
+        if Int(now.timeIntervalSince1970) % 5 == 0 { nowPlaying() }
+    }
+
+    /* ── media facts: what is really playing ── */
+    fileprivate func mediaInfo() {
+        var L: [String] = []
+        L.append(tr("المحرّك", "Engine") + ": VLC")
+        let vs = player.videoSize
+        if vs.width > 0 { L.append(tr("الصورة", "Picture") + ": \(Int(vs.width))×\(Int(vs.height))") }
+        var vc = "", ac = "", ch = 0, fps = 0.0
+        for case let t as [String: Any] in (player.media?.tracksInformation ?? []) {
+            let ty = t[VLCMediaTracksInformationType] as? String ?? ""
+            let cc = (t[VLCMediaTracksInformationCodec] as? NSNumber)?.uint32Value ?? 0
+            if ty == VLCMediaTracksInformationTypeVideo && vc.isEmpty {
+                vc = VLCMedia.codecName(forFourCC: cc, trackType: ty)
+                let n = (t[VLCMediaTracksInformationFrameRate] as? NSNumber)?.doubleValue ?? 0, d = (t[VLCMediaTracksInformationFrameRateDenominator] as? NSNumber)?.doubleValue ?? 0
+                if n > 0 && d > 0 { fps = n / d }
+            }
+            if ty == VLCMediaTracksInformationTypeAudio && ac.isEmpty {
+                ac = VLCMedia.codecName(forFourCC: cc, trackType: ty)
+                ch = (t[VLCMediaTracksInformationAudioChannelsNumber] as? NSNumber)?.intValue ?? 0
+            }
+        }
+        if !vc.isEmpty { L.append(tr("ترميز الصورة", "Video codec") + ": " + vc + (fps > 0 ? String(format: " · %.0f fps", fps) : "")) }
+        if !ac.isEmpty { L.append(tr("ترميز الصوت", "Audio codec") + ": " + ac + (ch > 0 ? " · \(ch) ch" : "")) }
+        if mFirst >= 0 { L.append(tr("أوّل صورة بعد", "First picture after") + String(format: ": %.1f ", mFirst) + tr("ث", "s")) }
+        if rdBps > 0 { L.append(tr("سرعة الاستقبال", "Download speed") + String(format: ": %.1f ", rdBps / 1e6) + tr("ميغابت/ث", "Mbps")) }
+        if let st = player.media?.statistics, st.lostPictures > 0 { L.append(tr("صور فايتة", "Dropped frames") + ": \(st.lostPictures)") }
+        if mStalls > 0 { L.append(tr("تقطيع", "Stalls") + ": \(mStalls)") }
+        let a = UIAlertController(title: tr("معلومات الوسائط", "Media info"), message: L.joined(separator: "\n"), preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: tr("تمام", "OK"), style: .cancel))
+        present(a, animated: true)
+    }
+
+    /* ── the playback report (numbers only: no address, no title, no account) ── */
+    fileprivate func mBegin() { mOpen = Date(); mFirst = -1; mStalls = 0; mStallMs = 0; mStallAt = nil; mFail = ""; mWatch = 0; mSent = false; rdBytes = -1; rdBps = 0 }
+    fileprivate func mSend() {
+        // the cloud build's own test runs never reach the panel's numbers
+        guard !mSent, mv == nil, (o["local"] as? Bool) != true, !SelfTest.on else { return }
+        mSent = true
+        if let a = mStallAt { let ms = Date().timeIntervalSince(a) * 1000; if ms > 300 { mStalls += 1; mStallMs += ms }; mStallAt = nil }
+        if mFirst < 0 && mFail.isEmpty { if Date().timeIntervalSince(mOpen) < 3 { return }; mFail = "left" }
+        let t = o["type"] as? String ?? "vod"
+        let b: [String: Any] = ["p": "ios", "v": WebVC.version, "t": t == "live" ? "live" : t == "ep" ? "ep" : "vod", "e": "vlc",
+                                "start": mFirst >= 0 ? Int(mFirst * 1000) : 0, "stalls": mStalls, "stallMs": Int(mStallMs),
+                                "fail": mFail, "sw": 0, "watch": Int(mWatch)]
+        guard let u = URL(string: Party.base + "/api/pstat"), let body = try? JSONSerialization.data(withJSONObject: b) else { return }
+        var r = URLRequest(url: u); r.httpMethod = "POST"; r.httpBody = body; r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        URLSession.shared.dataTask(with: r) { _, _, _ in }.resume()
     }
 }

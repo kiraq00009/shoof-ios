@@ -184,6 +184,12 @@ enum Store {
         if let k = L.firstIndex(where: { ($0["type"] as? String) == it.type && "\($0["id"] ?? "")" == it.id }) { L.remove(at: k); setList("fav", L); return false }
         L.insert(it.dict, at: 0); setList("fav", Array(L.prefix(300))); return true
     }
+    /// live: the channels watched last, newest first (30 kept)
+    static func addRecentLive(_ it: Item) {
+        var L = list("rlive").filter { "\($0["id"] ?? "")" != it.id }
+        L.insert(it.dict, at: 0); setList("rlive", Array(L.prefix(30)))
+    }
+    static func recentLive() -> [Item] { list("rlive").compactMap { Item.from($0) } }
     static func favs(_ type: String? = nil) -> [Item] { list("fav").compactMap { Item.from($0) }.filter { type == nil || $0.type == type } }
 
     // continue watching: one entry per film / per show (its last episode)

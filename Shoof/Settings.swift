@@ -237,9 +237,11 @@ final class AddAccountVC: UIViewController, UITextFieldDelegate, UITextViewDeleg
 
 /* ═══════════ settings ═══════════ */
 final class SettingsVC: UITableViewController {
-    private enum Row { case info(String, String), account(Int), add, refresh, doctor, downloads, party, autoNext, lock, pin, kids, kidsLimit, language, clear, version }
+    private enum Row { case info(String, String), pass, stats, account(Int), add, refresh, doctor, downloads, party, autoNext, lock, pin, kids, kidsLimit, language, clear, version }
     private var sections: [(title: String, rows: [Row])] = []
     private var busy = false
+    private var passShown = false
+    private var counts: [String: Int] = [:], countsFor = ""
     init() { super.init(style: .insetGrouped) }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -255,6 +257,36 @@ final class SettingsVC: UITableViewController {
     private func build() {
         var S: [(title: String, rows: [Row])] = []
         tableView.tableHeaderView = accountCard()
+        // the playlist in use: name, server, user name, password (hidden until the eye is tapped)
+        if let p0 = Accounts.current {
+            let kind0 = p0["kind"] as? String ?? "xtream"
+            var pi: [Row] = [.info(L.t("pi_name"), Accounts.name(p0))]
+            if kind0 == "xtream" || kind0 == "stalker", let h = p0["host"] as? String, !h.isEmpty { pi.append(.info(L.t("pi_srv"), h.hasSuffix("/") ? String(h.dropLast()) : h)) }
+            if kind0 == "xtream" {
+                pi.append(.info(L.t("pi_user"), p0["user"] as? String ?? ""))
+                pi.append(.pass)
+            }
+            S.append((L.t("pi_t"), pi))
+        }
+        // the subscription: time left, the date, the connections in use and the most allowed
+        let a = Api.account
+        let exp = (a["exp"] as? NSNumber)?.doubleValue ?? 0, mx = (a["max"] as? NSNumber)?.intValue ?? 0
+        if exp > 0 || mx > 0 {
+            var sd: [Row] = []
+            if exp > 0 {
+                let days = Int(ceil((exp - Date().timeIntervalSince1970 * 1000) / 864e5))
+                sd.append(.info(L.t("sd_left"), days < 0 ? L.t("acc_gone") : L.t("sd_days", ["n": "\(days)"])))
+                sd.append(.info(L.t("sd_exp"), fmt(exp)))
+            } else if Api.kind == "xtream" { sd.append(.info(L.t("sd_left"), L.t("sd_open"))) }
+            if mx > 0 {
+                sd.append(.info(L.t("sd_act"), "\((a["active"] as? NSNumber)?.intValue ?? 0)"))
+                sd.append(.info(L.t("sd_max"), "\(mx)"))
+            }
+            S.append((L.t("sd_t"), sd))
+        }
+        // how much the list holds
+        S.append((L.t("cs_t"), [.stats]))
+        loadCounts()
         S.append((L.t("accounts"), Accounts.list.indices.map { Row.account($0) } + [.add]))
         S.append((L.t("player_set"), [.autoNext, .downloads]))
         S.append((L.t("party_t"), [.party]))
@@ -263,6 +295,23 @@ final class SettingsVC: UITableViewController {
         S.append((L.t("about"), [.language, .clear, .version]))
         sections = S
         tableView.reloadData()
+    }
+    /// the number of channels, films and series in the playlist in use (asked once per playlist)
+    private func loadCounts() {
+        let id = Accounts.current?["id"] as? String ?? ""
+        guard !id.isEmpty, id != countsFor else { return }
+        countsFor = id; counts = [:]
+        for type in ["live", "vod", "series"] {
+            Api.call("/api/items?type=\(type)&off=0&lim=1") { [weak self] st, j in
+                guard let s = self, st == 200, let n = (j["total"] as? NSNumber)?.intValue else { return }
+                DispatchQueue.main.async {
+                    s.counts[type] = n
+                    if let sec = s.sections.firstIndex(where: { $0.rows.first.map { r -> Bool in if case .stats = r { return true }; return false } ?? false }) {
+                        s.tableView.reloadSections(IndexSet(integer: sec), with: .none)
+                    }
+                }
+            }
+        }
     }
     /// the account in use, at a glance: who, until when, how many screens
     private func accountCard() -> UIView {
@@ -347,6 +396,18 @@ final class SettingsVC: UITableViewController {
         }
         switch sections[ip.section].rows[ip.row] {
         case .info(let k, let v): c.textLabel?.text = k; c.detailTextLabel?.text = v; c.selectionStyle = .none
+        case .pass:
+            c.textLabel?.text = L.t("pi_pass")
+            c.detailTextLabel?.text = passShown ? (Accounts.current?["pass"] as? String ?? "") : "••••••••"
+            let eye = UIButton(type: .system)
+            eye.setImage(UIImage(systemName: passShown ? "eye.slash" : "eye"), for: .normal); eye.tintColor = Theme.acc
+            eye.frame = CGRect(x: 0, y: 0, width: 36, height: 36)
+            eye.addAction(UIAction { [weak self] _ in guard let s = self else { return }; s.passShown.toggle(); s.tableView.reloadRows(at: [ip], with: .none) }, for: .touchUpInside)
+            c.accessoryView = eye; c.selectionStyle = .none
+        case .stats:
+            let n: (String) -> String = { [weak self] k in self?.counts[k].map { NumberFormatter.localizedString(from: NSNumber(value: $0), number: .decimal) } ?? "—" }
+            c.textLabel?.text = L.t("cs_live") + "  " + n("live") + "\n" + L.t("cs_vod") + "  " + n("vod") + "\n" + L.t("cs_series") + "  " + n("series")
+            c.imageView?.image = tileIcon("chart.bar.fill", SettingsVC.cBlue); c.selectionStyle = .none
         case .account(let k):
             let p = Accounts.list[k]
             c.textLabel?.text = Accounts.name(p)

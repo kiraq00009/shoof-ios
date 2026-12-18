@@ -38,6 +38,7 @@ enum Play {
     static func live(_ list: [Item], index: Int) {
         guard index >= 0, index < list.count else { return }
         let L = Array(list.prefix(3000))
+        Store.addRecentLive(L[index])
         ctx = Ctx(type: "live", list: L)
         go(["type": "live", "id": L[index].id, "title": L[index].n, "index": index,
             "list": L.map { c -> [String: Any] in ["id": c.id, "n": c.n, "no": c.no] },

@@ -18,6 +18,7 @@ private let catSigns: [(NSRegularExpression, String)] = [
     (liveRx("(entertain|منوع|ترفيه|variety|general|عامة)"), "theatermasks")]
 private func catSign(_ id: String, _ name: String) -> String {
     if id == "~fav" { return "heart.fill" }
+    if id == "~rec" { return "clock.arrow.circlepath" }
     if id.isEmpty { return "square.grid.2x2" }
     for (r, s) in catSigns where r.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil { return s }
     return "dot.radiowaves.left.and.right"
@@ -586,6 +587,7 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         if preview.ch?.id == c.id, preview.playing || preview.didFail { goFull(); return }
         let same = cur?.id == c.id
         cur = c
+        Store.addRecentLive(c)
         preview.play(c)
         if !same || Date().timeIntervalSince(epgAt) > 240 { loadEpg(c) }
         updateTop()
@@ -668,7 +670,8 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
     }
 
     /* ── categories and channels ── */
-    private var pickFav: Bool { pick < cats.count && cats[pick].id == "~fav" }
+    private var pickFav: Bool { pick < cats.count && (cats[pick].id == "~fav" || cats[pick].id == "~rec") }
+    private var pickRec: Bool { pick < cats.count && cats[pick].id == "~rec" }
     private func loadCats() {
         state.loading()
         Api.call("/api/cats?type=live") { [weak self] st, j in
@@ -676,18 +679,19 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
             if st != 200 { s.state.failed(Accounts.errorText(j)); return }
             let lock = Store.kidsMode || Store.lockAdult
             var C: [(id: String, name: String)] = [("~fav", L.t("fav_ch"))]
+            if !Store.recentLive().isEmpty { C.append(("~rec", L.t("recently"))) }
             for c in (j["items"] as? [[String: Any]]) ?? [] {
                 let n = c["name"] as? String ?? ""
                 if lock && isAdult(n) { continue }
                 C.append(("\(c["id"] ?? "")", n))
             }
-            if C.count == 1 { C.append(("", L.t("all"))) }   // a list without categories
-            s.setKinds(C, Store.favs("live").isEmpty && C.count > 1 ? 1 : 0)
+            if !C.contains(where: { !$0.id.hasPrefix("~") }) { C.append(("", L.t("all"))) }   // a list without categories
+            s.setKinds(C, Store.favs("live").isEmpty ? (C.firstIndex { !$0.id.hasPrefix("~") } ?? 0) : 0)
         }
     }
     /// the whole list stays the first kind; the others only when the account has many sections of several kinds
     private func setKinds(_ all: [(id: String, name: String)], _ first: Int) {
-        let real = all.filter { !$0.id.isEmpty && $0.id != "~fav" }
+        let real = all.filter { !$0.id.isEmpty && !$0.id.hasPrefix("~") }
         let g = (Store.kidsMode || real.count < 12) ? [] : Groups.of("live", real)
         kindLists = [all] + g.map { $0.cats }
         kinds.names = [L.t("g_all") + "  \(real.count)"] + g.map { L.t("g_" + $0.key) + "  \($0.cats.count)" }
@@ -716,7 +720,7 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         token += 1; let my = token
         list = []; total = 0; table.reloadData()
         guard pick < cats.count else { return }
-        if pickFav { list = Store.favs("live"); total = list.count; table.reloadData(); if list.isEmpty { state.empty(L.t("fav_ch_none")) } else { state.hide() }; return }
+        if pickFav { list = pickRec ? Store.recentLive().filter { !(Store.kidsMode || Store.lockAdult) || !isAdult($0.n) } : Store.favs("live"); total = list.count; table.reloadData(); if list.isEmpty { state.empty(L.t("fav_ch_none")) } else { state.hide() }; return }
         state.loading()
         page(my)
     }
