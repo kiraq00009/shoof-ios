@@ -6,7 +6,7 @@ import CryptoKit
 final class Party {
     static let shared = Party()
     /// the room server (one place to change)
-    static let base = "https://premium.dawwirli.watch:4943"
+    static let base = "https://easyplayerpro.com"   // the same rooms as the site
     static let changed = Notification.Name("shoofParty")
 
     private(set) var code: String?
