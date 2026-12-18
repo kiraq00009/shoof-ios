@@ -32,7 +32,7 @@
   var cur = null;   // what the player is showing (multi-view picks its screens from cur.list)
   var sidQ = function () { return window.__shoofSid ? '&__sid=' + encodeURIComponent(window.__shoofSid) : ''; };
   /* temporary: every provider address goes through our relay (some networks cannot reach the provider directly) */
-  var RELAY = 'https://premium.dawwirli.watch:4943/r/5c887457eef2398e6813a923/';
+  var RELAY = 'https://easyplayerpro.com/r/fb3fec5fdf1bb362b7cd0654/';
   var rw = function (u) { var m = /^(https?:\/\/[^\/?#]+)(.*)$/i.exec(String(u || '')); if (!m || String(u).indexOf(RELAY) === 0 || /^https?:\/\/(127\.|localhost|\[::1\])/i.test(m[1])) return u; var p = m[2] || '/'; if (p.charAt(0) !== '/') p = '/' + p; return RELAY + ShoofEngine.b64u(m[1]) + p; };
   var unrw = function (u) { u = String(u || ''); if (u.indexOf(RELAY) !== 0) return u; var t = u.slice(RELAY.length), k = t.indexOf('/'); try { var o = decodeURIComponent(escape(atob((k < 0 ? t : t.slice(0, k)).replace(/-/g, '+').replace(/_/g, '/')))); return o + (k < 0 ? '' : t.slice(k)); } catch (e) { return u; } };
   var rwJ = function (j) { if (j && j.alts) j.alts = j.alts.map(rw); return j; };

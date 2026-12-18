@@ -165,7 +165,7 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
 
     /* ── posters ── */
     /* temporary: the provider is reached through our relay, as the site does (some networks cannot reach it directly) */
-    static let relayBase = "https://premium.dawwirli.watch:4943/r/5c887457eef2398e6813a923/"
+    static let relayBase = "https://easyplayerpro.com/r/fb3fec5fdf1bb362b7cd0654/"
     static func relayed(_ u: URL) -> URL {
         guard let sc = u.scheme, let h = u.host, !h.hasPrefix("127."), h != "localhost", h != "::1" else { return u }
         let origin = sc + "://" + h + (u.port.map { ":\($0)" } ?? "")
