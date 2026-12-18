@@ -175,6 +175,12 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
         if let q = u.query { rest += "?" + q }
         return URL(string: relayBase + b + rest) ?? u
     }
+    /// a poster through our server: kept there for everyone, shrunk to the card's width, and the phone may keep it a month
+    static func poster(_ u: URL, width: Int) -> URL {
+        guard let h = u.host, !h.hasPrefix("127."), h != "localhost", h != "::1" else { return u }
+        let b = Data(u.absoluteString.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        return URL(string: relayBase.replacingOccurrences(of: "/r/", with: "/ri/") + b + "?w=\(width)") ?? relayed(u)
+    }
     static func unb64u(_ s: String) -> String? {
         var b = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         while b.count % 4 != 0 { b += "=" }
@@ -185,12 +191,12 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
         guard let s = SchemeHandler.unb64u(b64), let u = URL(string: s), u.scheme == "http" || u.scheme == "https" else {
             return respond(t, 404, "image/png", Data())
         }
-        var req = URLRequest(url: SchemeHandler.relayed(u)); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        var req = URLRequest(url: SchemeHandler.poster(u, width: 360)); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         images.dataTask(with: req) { d, r, _ in
             let code = (r as? HTTPURLResponse)?.statusCode ?? 0
             let type = (r as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type") ?? ""
             if let d = d, code < 400, type.hasPrefix("image/") || d.count > 64 {
-                self.respond(t, 200, type.hasPrefix("image/") ? type : "image/jpeg", d, ["Cache-Control": "max-age=86400"])
+                self.respond(t, 200, type.hasPrefix("image/") ? type : "image/jpeg", d, ["Cache-Control": "max-age=2592000"])
             } else { self.respond(t, 404, "image/png", Data()) }
         }.resume()
     }

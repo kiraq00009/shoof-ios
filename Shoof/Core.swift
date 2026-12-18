@@ -247,23 +247,24 @@ final class Img {
         return URLSession(configuration: c)
     }()
     init() { cache.countLimit = 400 }
-    static func url(_ s: String) -> URL? {
+    /// `wide`: a backdrop across the screen; everything else is a card
+    static func url(_ s: String, wide: Bool = false) -> URL? {
         guard !s.isEmpty else { return nil }
         var raw = s
         if s.hasPrefix("/img/"), let d = SchemeHandler.unb64u(String(s.dropFirst(5))) { raw = d }
         guard let u = URL(string: raw), u.scheme == "http" || u.scheme == "https" else { return nil }
-        return SchemeHandler.relayed(u)
+        return SchemeHandler.poster(u, width: wide ? 1280 : 540)
     }
-    func load(_ s: String, into v: UIImageView, placeholder: UIImage? = nil) {
-        let key = s as NSString
+    func load(_ s: String, into v: UIImageView, placeholder: UIImage? = nil, wide: Bool = false) {
+        let key = (wide ? s + "#w" : s) as NSString
         v.accessibilityIdentifier = s
         if let im = cache.object(forKey: key) { v.image = im; return }
         v.image = placeholder
-        guard let u = Img.url(s) else { return }
+        guard let u = Img.url(s, wide: wide) else { return }
         var req = URLRequest(url: u); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         session.dataTask(with: req) { [weak self, weak v] d, _, _ in
             guard let d = d, let im = UIImage(data: d) else { return }
-            let small = Img.shrink(im)
+            let small = wide ? im : Img.shrink(im)
             self?.cache.setObject(small, forKey: key)
             DispatchQueue.main.async { if v?.accessibilityIdentifier == s { v?.image = small } }
         }.resume()

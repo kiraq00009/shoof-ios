@@ -147,7 +147,7 @@ final class DetailHead: UIView {
     /// what the engine answered; empty parts stay hidden
     func fill(poster p: String, back b: String, kicker k: String = "", meta m: NSAttributedString?, pills: [String], story: String, tags tg: [String]) {
         if !p.isEmpty { Img.shared.load(p, into: poster, placeholder: poster.image) }
-        if !b.isEmpty { hasBack = true; Img.shared.load(b, into: back, placeholder: back.image) }
+        if !b.isEmpty { hasBack = true; Img.shared.load(b, into: back, placeholder: back.image, wide: true) }
         else if !hasBack && !p.isEmpty { Img.shared.load(p, into: back, placeholder: back.image) }
         kicker.text = k; kicker.isHidden = k.isEmpty
         if let m = m, m.length > 0 { meta.attributedText = m; meta.isHidden = false }

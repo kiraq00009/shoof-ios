@@ -152,6 +152,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         UIApplication.shared.isIdleTimerDisabled = true
         PlayerVC.current = self
         let at0 = live ? 0 : (o["startAt"] as? Double ?? 0)
+        graceFrom = Date()
         start(at: at0)
         Party.shared.opened(self, at: at0)      // watch-together: tell the room
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
@@ -373,7 +374,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         player.media = m
         player.play()
         applySound(); applyFit(); if !live { player.rate = rate }
-        openedAt = Date(); worked = false; tracksPicked = false; lastTimeMs = -1; stuckSince = nil
+        openedAt = Date(); slowSaid = false; worked = false; tracksPicked = false; lastTimeMs = -1; stuckSince = nil
         userPaused = false; pausedAt = nil; wdT = -1; wdN = 0
         lvBehind = 0; lvLastWall = nil; lvLastT = -1; lvSkip = 0; lvDropped = false; lvLogged = false
         if !live { lastGood = seconds }
@@ -381,6 +382,23 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         paintPlay(paused: false)
         updateTitles()
         if live { lvPaint() }
+    }
+    /* a one-connection line: the provider keeps the last stream (the previous title, the previous player) open a few
+       seconds after it closed, and refuses the new one meanwhile. Before the first picture of a title, a refusal in its
+       first 12 s is tried again quietly every 2 s under the spinner; the message only comes if it lasts */
+    private var graceFrom: Date?, slowSaid = false
+    private func failOrWait(auto: Bool) {
+        if !everWorked, !worked, let g = graceFrom, Date().timeIntervalSince(g) < 12 {
+            alt = 0; spinner.startAnimating()
+            NSLog("shoof: not open yet (the line may still be held), again in 2 s")
+            let my = k
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let s = self, s.view.window != nil, s.k == my, s.msgL.isHidden, !s.worked else { return }
+                s.start(at: s.resumeAt())
+            }
+            return
+        }
+        fail(auto: auto)
     }
     private func nextAddress() -> Bool {
         if alt + 1 < urls[k].count { alt += 1; start(at: resumeAt()); return true }
@@ -425,7 +443,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
             if live { spinner.stopAnimating() }
         case .buffering, .opening: if !worked && msgL.isHidden { spinner.startAnimating() }
         case .error:
-            if lastState != .error && !quietRetry { if !nextAddress() { fail(auto: everWorked) } }
+            if lastState != .error && !quietRetry { if !nextAddress() { failOrWait(auto: everWorked) } }
         case .ended, .stopped:
             if (lastState == .playing || lastState == .buffering) && !quietRetry && !lvDropped {
                 let ds = Double(d) / 1000
@@ -435,16 +453,23 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
                 else if worked && ds > 300 && lastGood < ds - 120 && lastGood < ds * 0.9 && lastGood > earlyEndAt + 30 {
                     earlyEndAt = lastGood; NSLog("shoof: ended early at %.0f of %.0f", lastGood, ds); heal(from: lastGood)
                 }
-                else if o["episodes"] != nil && k + 1 < urls.count && (!isEp || (autoNext && nextState != 2)) { report(force: true); go(k + 1) }
+                else if worked && o["episodes"] != nil && k + 1 < urls.count && (!isEp || (autoNext && nextState != 2)) { report(force: true); go(k + 1) }
                 else if worked { report(force: true); closeTap() }
-                else if !nextAddress() { fail() }
+                else if !nextAddress() { failOrWait(auto: false) }
             }
         default: break
         }
         lastState = st
         if live && mv == nil { lvTrack(t); lvPaint() }
         // nothing for 20 s: the address is dead or the line is busy
-        if !worked && Date().timeIntervalSince(openedAt) > 20 && msgL.isHidden { if !nextAddress() { fail(auto: everWorked) } }
+        // VLC still opening (a slow first answer through the relay): the failure text used to come at 20 s and the film
+        // then started under it. Now a calm word at 12 s, and the failure only at 45 s; a stream that gave up
+        // (error, ended) is handled above at once
+        let opening = st == .opening || st == .buffering, waited = Date().timeIntervalSince(openedAt)
+        if !worked && opening && waited > 12 && !slowSaid && msgL.isHidden { slowSaid = true; osd(tr("الاتّصال بطيء، لحظات ويشتغل…", "Slow connection, starting in a moment…")) }
+        // the long wait only on the last copy: a dead first copy still hands over to the next one at 20 s
+        let lastCopy = !urls.indices.contains(k) || alt + 1 >= urls[k].count
+        if !worked && waited > (opening && lastCopy ? 45 : 20) && msgL.isHidden { if !nextAddress() { fail(auto: everWorked) } }
         if !live && !seeking && d > 0 {
             slider.value = Float(t) / Float(d)
             curL.text = fmt(t); durL.text = fmt(d)
@@ -574,7 +599,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
             // hop over a hole; the count goes on if the clock only shows the hop and stays stuck there
             player.play()
         }
-        let lim = !worked ? 25 : live ? 10 : 20
+        let lim = !worked ? 50 : live ? 10 : 20
         if wdN >= lim { wdN = 0; heal() }
     }
     private func heal(from: Double? = nil) {
@@ -613,7 +638,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         if !live { subURL = nil; subName = ""; subShift = 0 }   // a file belongs to one title
         epReset()
         everWorked = false; autoSince = nil; healHits = []; earlyEndAt = -1
-        k = n; alt = 0
+        k = n; alt = 0; graceFrom = Date()
         start(at: 0)
         if live { host?.js("window.__shoofLive&&window.__shoofLive(\(k))") }
         showOverlay()
@@ -641,7 +666,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     }
     @objc private func prevTap() { go(live ? (k - 1 + urls.count) % urls.count : max(0, k - 1)) }
     @objc private func nextTap() { go(live ? (k + 1) % urls.count : min(urls.count - 1, k + 1)) }
-    @objc private func retryTap() { autoSince = nil; healHits = []; alt = 0; start(at: resumeAt()) }
+    @objc private func retryTap() { autoSince = nil; healHits = []; alt = 0; graceFrom = Date(); start(at: resumeAt()) }
     @objc private func seekStart() { seeking = true; hideAt = .distantFuture }
     @objc private func seekEnd() {
         if live {      // the rewind window of a live stream (the bar is shown only when VLC has one)
