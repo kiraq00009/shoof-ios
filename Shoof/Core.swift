@@ -289,6 +289,7 @@ final class Img {
         guard let u = Img.url(s, wide: wide) else { return }
         let lib = s.hasPrefix("~")
         var req = URLRequest(url: u); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        if lib { req.cachePolicy = .useProtocolCachePolicy }     // a library «none» is never kept as if final
         session.dataTask(with: req) { [weak self, weak v] d, r, _ in
             let code = (r as? HTTPURLResponse)?.statusCode ?? 0
             if lib && code != 200 {     // the library knows none: the placeholder stays (a 404 is remembered for the session)

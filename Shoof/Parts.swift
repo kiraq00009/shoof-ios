@@ -61,7 +61,7 @@ final class PosterCell: UICollectionViewCell {
     func set(_ it: Item, progress: Double? = nil, meta m: String? = nil) {
         title.text = it.n
         meta.text = m ?? [it.y, it.r > 0 ? String(format: "★ %.1f", it.r) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
-        Img.shared.load(it.i, into: img, placeholder: Ph.poster(it.n))
+        Img.shared.load(Img.logoKey(it), into: img, placeholder: Ph.poster(it.n))
         let p = progress ?? 0
         bar.isHidden = p <= 0.01
         barW.isActive = false

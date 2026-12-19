@@ -59,8 +59,9 @@ final class ScreenArt: UIView {
     private let shell = UIView(), screen = UIView(), grad = CAGradientLayer(), pic = UIImageView(), ini = UILabel(), dot = UIView(), stand = UIView()
     private let w: CGFloat, h: CGFloat
     init(width: CGFloat) {
-        w = width; h = (width * 104 / 160).rounded()
-        super.init(frame: CGRect(x: 0, y: 0, width: width, height: h + 13))
+        let hh: CGFloat = (width * 104 / 160).rounded()
+        w = width; h = hh
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: hh + 13))
         isUserInteractionEnabled = false
         let r = w * 22 / 160, bw: CGFloat = w >= 120 ? 4 : 3
         shell.frame = CGRect(x: 0, y: 0, width: w, height: h)
@@ -176,7 +177,7 @@ final class ProfilesVC: UIViewController {
         let t = UILabel(); t.text = L.t(manage ? "pf_edit_t" : "pf_title"); t.font = Theme.font(28, .heavy); t.textColor = Theme.tx; t.textAlignment = .center
         let s = UILabel(); s.text = L.t(manage ? "pf_edit_s" : "pf_sub"); s.font = Theme.font(14); s.textColor = Theme.tx2; s.textAlignment = .center; s.numberOfLines = 0
         let grid = UIStackView(); grid.axis = .vertical; grid.spacing = 18
-        var tiles: [UIView] = Accounts.list.map { p in
+        var tiles: [UIView] = Accounts.list.map { (p: [String: Any]) -> UIView in
             self.tile(p, onAir: !self.manage && (p["id"] as? String) == curId) { [weak self] in
                 guard let me = self else { return }
                 if me.manage { me.navigationController?.pushViewController(ProfileEditVC(p), animated: true) } else { me.pick(p) }
@@ -228,7 +229,8 @@ final class ProfilesVC: UIViewController {
     }
     /// add an account: a dashed empty screen
     private func addTile() -> UIView {
-        let w: CGFloat = 130, h: CGFloat = (130 * 104 / 160).rounded()
+        let w: CGFloat = 130
+        let h: CGFloat = (w * 104 / 160).rounded()
         let box = UIView(); box.isUserInteractionEnabled = false
         let frame = UIView(); frame.translatesAutoresizingMaskIntoConstraints = false; box.addSubview(frame)
         let dash = CAShapeLayer()
@@ -277,10 +279,14 @@ final class ProfilesVC: UIViewController {
             if presentingViewController != nil { dismiss(animated: true) } else { Api.host?.showRoot() }
             return
         }
+        let prev = Store.cur
         Store.cur = id; Api.sid = nil; Api.account = [:]
         Toast.show(L.t("connecting"))
         Api.ensureLogin(p) { [weak self] ok, j in
-            guard ok else { Toast.show(Accounts.errorText(j)); return }
+            guard ok else {     // the profile that was in use stays the current one (it logs in again when asked)
+                Store.cur = prev; Api.sid = nil; Api.account = [:]
+                Toast.show(Accounts.errorText(j)); return
+            }
             ProfilesVC.picked = true
             if let me = self { ProfilesVC.leave(me) { Api.host?.showRoot() } } else { Api.host?.showRoot() }
         }
