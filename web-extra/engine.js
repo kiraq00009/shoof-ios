@@ -576,7 +576,21 @@
     }
     function byAdded(a, b) { return b.a - a.a; }
 
+    /* the categories with how many channels each holds (live only, from the whole list: one list request, never a stream) */
     async function cats(type) {
+      var C = await catsRaw(type);
+      if (type !== 'live' || kind === 'stalker') return C;
+      var L = null;
+      if (kind === 'm3u') L = m3u.filter(function (x) { return x.k === 'live'; });
+      else {
+        try { var e = await entry('live'); if (!e.v) await timeout(fetchFull('live', e), 6000); L = e.v; } catch (x) { L = null; }
+      }
+      if (!L) return C;
+      var n = {};
+      L.forEach(function (x) { n[x.c] = (n[x.c] || 0) + 1; });
+      return C.map(function (c) { return n[c.id] ? { id: c.id, name: c.name, n: n[c.id] } : c; });
+    }
+    async function catsRaw(type) {
       if (kind === 'stalker') return type === 'series' ? [] : memoize('SC' + type, 10 * 60 * 1000, function () { return stCats(type); });
       if (kind === 'm3u') {
         var seen = [];

@@ -823,7 +823,9 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
             for c in (j["items"] as? [[String: Any]]) ?? [] {
                 let n = c["name"] as? String ?? ""
                 if lock && isAdult(n) { continue }
-                C.append(("\(c["id"] ?? "")", n))
+                let cid = "\(c["id"] ?? "")"
+                if let k = (c["n"] as? NSNumber)?.intValue, k > 0 { s.catCount[cid] = k }
+                C.append((cid, n))
             }
             if !C.contains(where: { !$0.id.hasPrefix("~") }) { C.append(("", L.t("all"))) }   // a list without categories
             s.setKinds(C)
