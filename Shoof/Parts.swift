@@ -3,8 +3,18 @@ import UIKit
 /* ═══════════ small building blocks shared by the screens ═══════════ */
 
 enum Ph {
+    /// drawn once per letter and size: a list no longer draws a new tile for every line it shows
+    private static let tiles: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.countLimit = 160; return c }()
     /// the card shown while a poster loads, or when there is none: the title's first letter on a dark tile
     static func poster(_ title: String, size: CGSize = CGSize(width: 200, height: 300)) -> UIImage {
+        let ch0 = String(title.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased()
+        let key = "\(ch0)|\(Int(size.width))x\(Int(size.height))" as NSString
+        if let im = tiles.object(forKey: key) { return im }
+        let im = draw(title, size)
+        tiles.setObject(im, forKey: key)
+        return im
+    }
+    private static func draw(_ title: String, _ size: CGSize) -> UIImage {
         UIGraphicsImageRenderer(size: size).image { c in
             let locs: [CGFloat] = [0, 1]
             if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [Theme.s2.cgColor, Theme.s1.cgColor] as CFArray, locations: locs) {

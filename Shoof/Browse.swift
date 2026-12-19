@@ -55,6 +55,7 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
     private var followed = false
     private let emptyWrap = UIScrollView()      // the provider sent nothing at all: said plainly, with the ways out
     private let emptyBox = UIStackView()
+    private var sig = "", soonSet = false
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -76,8 +77,10 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         state.frame = view.bounds; state.autoresizingMask = [.flexibleWidth, .flexibleHeight]; state.onRetry = { [weak self] in self?.reload() }
         view.addSubview(state)
         buildEmpty()
-        NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: .shoofPlayed, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(rebuild), name: Dl.changed, object: nil)
+        // the player reports every few seconds and a download every second: home is made again only when it is on screen,
+        // at most once a second, and the list is reloaded only when what it shows really changed
+        NotificationCenter.default.addObserver(self, selector: #selector(changed), name: .shoofPlayed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(changed), name: Dl.changed, object: nil)
         reload()
     }
     override func viewWillAppear(_ animated: Bool) {
@@ -176,6 +179,11 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         view.bringSubviewToFront(emptyWrap)
     }
 
+    @objc private func changed() {
+        guard view.window != nil, emptyWrap.isHidden, !soonSet else { return }      // off screen: viewWillAppear makes it again
+        soonSet = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.soonSet = false; self?.rebuild() }
+    }
     @objc private func rebuild() {
         var R: [Row] = []
         if !hero.isEmpty { R.append(Row(kind: .hero, title: "", items: Array(hero.prefix(10)))) }
@@ -212,8 +220,12 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         if !dls.isEmpty { R.append(Row(kind: .posters, title: "⬇ " + L.t("off_t"), items: dls, more: { [weak self] in self?.navigationController?.pushViewController(DlVC(), animated: true) })) }
         if !vod.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_movies"), items: vod, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(2) })) }
         if !ser.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_series"), items: ser, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(3) })) }
+        let ns = R.map { r in r.title + "|" + r.items.map { $0.key }.joined(separator: ",") + "|" + r.prog.map { p in p.map { String(Int($0 * 100)) } ?? "-" }.joined(separator: ",")
+            + "|" + r.sub.map { $0 ?? "" }.joined(separator: ",") }.joined(separator: "\n")
+        let same = ns == sig && !rows.isEmpty
+        sig = ns
         rows = R
-        cv?.reloadData()
+        if !same { cv?.reloadData() }
         if !rows.isEmpty { state.hide() }
     }
 
@@ -359,8 +371,16 @@ final class GridVC: UIViewController, UICollectionViewDataSource, UICollectionVi
             let add = items(j, s.type)
             s.total = (j["total"] as? NSNumber)?.intValue ?? 0
             let from = s.list.count
-            s.list += add
-            if from == 0 { s.cv.reloadData() } else { s.cv.insertItems(at: (from..<s.list.count).map { IndexPath(item: $0, section: 0) }) }
+            // the next page is inserted only when the grid's own count agrees with the list (it was laid out since the last
+            // reload and is on screen); otherwise a plain reload: an insert on a stale count is the «invalid batch updates» crash
+            if from == 0 || add.isEmpty || s.cv.window == nil || s.cv.numberOfItems(inSection: 0) != from {
+                s.list += add; s.cv.reloadData()
+            } else {
+                s.cv.performBatchUpdates({
+                    s.list += add
+                    s.cv.insertItems(at: (from..<s.list.count).map { IndexPath(item: $0, section: 0) })
+                })
+            }
             if s.list.isEmpty { s.state.empty() } else { s.state.hide() }
             if SelfTest.on && from == 0 { NSLog("shoof: TEST grid %@ cats=%d items=%d", s.type, s.cats.count, s.list.count) }
         }

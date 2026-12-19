@@ -398,7 +398,7 @@ final class SettingsVC: UITableViewController {
         case .info(let k, let v): c.textLabel?.text = k; c.detailTextLabel?.text = v; c.selectionStyle = .none
         case .engine:
             c.textLabel?.text = (L.lang == "ar") ? "محرّك التشغيل" : "Playback engine"
-            c.detailTextLabel?.text = Engines.choice == "vlc" ? "VLC" : ((L.lang == "ar") ? "مشغّل أبل" : "Apple player")
+            c.detailTextLabel?.text = Engines.choice == "vlc" ? ((L.lang == "ar") ? "في إل سي دائمًا" : "VLC always") : ((L.lang == "ar") ? "إم بي فور: أبل · الباقي: في إل سي" : "MP4: Apple · rest: VLC")
             c.imageView?.image = tileIcon("play.rectangle.fill", SettingsVC.cOrange); c.accessoryType = .disclosureIndicator
         case .pass:
             c.textLabel?.text = L.t("pi_pass")
@@ -500,10 +500,10 @@ final class SettingsVC: UITableViewController {
         case .engine:
             let ar = L.lang == "ar"
             let a = UIAlertController(title: ar ? "محرّك التشغيل" : "Playback engine",
-                                      message: ar ? "مشغّل أبل: للأفلام والحلقات اللي يشغّلها (صورة داخل صورة، إير بلاي، أخفّ على البطّاريّة)، و«في إل سي» للباقي والبثّ المباشر. اللي ما يشتغل بأبل يرجع لـ«في إل سي» بنفس الثانية ويتذكّره. أدوات «في إل سي» (ملفّ ترجمة، صوت ليلي، مؤقّت النوم، القفل) ما موجودة بمشغّل أبل."
-                                                  : "Apple player: for the films and episodes it plays (picture-in-picture, AirPlay, easier on the battery), VLC for the rest and for live. Anything it can't play moves to VLC from the same second, and is remembered. VLC's tools (subtitle file, night sound, sleep timer, lock) are not in Apple's player.",
+                                      message: ar ? "الأساسي: الأفلام والحلقات بصيغة إم بي فور تنفتح بمشغّل أبل (صورة داخل صورة، إير بلاي، أخفّ على البطّاريّة)، وكلّ شي ثاني (إم كي في، تي إس، البثّ المباشر) بـ«في إل سي». اللي ما يشتغل بأبل يرجع لـ«في إل سي» بنفس الثانية ويتذكّره. أدوات «في إل سي» (ملفّ ترجمة، صوت ليلي، مؤقّت النوم، القفل) ما موجودة بمشغّل أبل."
+                                                  : "Default: MP4 films and episodes open in Apple's player (picture-in-picture, AirPlay, easier on the battery); everything else (MKV, TS, live) in VLC. Anything Apple can't play moves to VLC from the same second, and is remembered. VLC's tools (subtitle file, night sound, sleep timer, lock) are not in Apple's player.",
                                       preferredStyle: .actionSheet)
-            for (v, n) in [("vlc", ar ? "في إل سي (الأساسي)" : "VLC (default)"), ("auto", ar ? "مشغّل أبل للي يشغّله" : "Apple player where it plays")] {
+            for (v, n) in [("auto", ar ? "إم بي فور بمشغّل أبل والباقي بـ«في إل سي» (الأساسي)" : "MP4 in Apple player, the rest in VLC (default)"), ("vlc", ar ? "«في إل سي» لكلّ شي" : "VLC for everything")] {
                 a.addAction(UIAlertAction(title: (Engines.choice == v ? "✓ " : "") + n, style: .default) { [weak self] _ in Engines.choice = v; self?.build() })
             }
             a.addAction(UIAlertAction(title: L.t("cancel"), style: .cancel))

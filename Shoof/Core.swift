@@ -1,5 +1,6 @@
 import UIKit
 import Security
+import ImageIO
 
 /* ═══════════ look ═══════════ */
 enum Theme {
@@ -243,7 +244,10 @@ func isAdult(_ s: String) -> Bool { ADULT.firstMatch(in: s, range: NSRange(s.sta
 /* ═══════════ posters: /img/<b64> → the provider's address, fetched through the relay, kept in memory and on disk ═══════════ */
 final class Img {
     static let shared = Img()
+    /// pictures kept in memory, counted by their real size (a long scroll can no longer hold hundreds of megabytes)
     private let cache = NSCache<NSString, UIImage>()
+    /// pictures are made small and decoded here, never on the main thread while a list scrolls
+    private static let work = DispatchQueue(label: "shoof.img", qos: .userInitiated, attributes: .concurrent)
     private let session: URLSession = {
         let c = URLSessionConfiguration.default
         c.timeoutIntervalForRequest = 20
@@ -252,7 +256,7 @@ final class Img {
         c.httpMaximumConnectionsPerHost = 6
         return URLSession(configuration: c)
     }()
-    init() { cache.countLimit = 400 }
+    init() { cache.countLimit = 500; cache.totalCostLimit = 90 << 20 }
     private var misses = Set<String>()      // library names our server knows no picture for: not asked again this session
     private static var warmed = Set<String>()
     /// a live channel the provider sends without a logo: our server's logo library, by the channel's name
@@ -296,17 +300,25 @@ final class Img {
                 if code == 404 { DispatchQueue.main.async { _ = self?.misses.insert(s) } }
                 return
             }
-            guard let d = d, let im = UIImage(data: d) else { return }
-            let small = wide ? im : Img.shrink(im)
-            self?.cache.setObject(small, forKey: key)
-            DispatchQueue.main.async { if v?.accessibilityIdentifier == s { v?.image = small } }
+            guard let d = d, !d.isEmpty else { return }
+            Img.work.async {
+                guard let small = Img.decode(d, maxPx: wide ? 1600 : 720) else { return }
+                self?.cache.setObject(small, forKey: key, cost: Img.cost(small))
+                DispatchQueue.main.async { if v?.accessibilityIdentifier == s { v?.image = small } }
+            }
         }.resume()
     }
-    private static func shrink(_ im: UIImage) -> UIImage {
-        let maxW: CGFloat = 600
-        guard im.size.width > maxW else { return im }
-        let sz = CGSize(width: maxW, height: im.size.height * maxW / im.size.width)
-        return UIGraphicsImageRenderer(size: sz).image { _ in im.draw(in: CGRect(origin: .zero, size: sz)) }
+    /// the picture at most `maxPx` on its long side, already decoded (ImageIO: the full-size bitmap is never made)
+    private static func decode(_ d: Data, maxPx: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(d as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let o: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceShouldCacheImmediately: true,
+                                  kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: maxPx]
+        if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, o as CFDictionary) { return UIImage(cgImage: cg) }
+        return UIImage(data: d)?.preparingForDisplay()
+    }
+    private static func cost(_ im: UIImage) -> Int {
+        guard let cg = im.cgImage else { return Int(im.size.width * im.size.height * 4) }
+        return cg.bytesPerRow * cg.height
     }
 }
 
@@ -331,13 +343,19 @@ enum Api {
         if let s = sid, path != "/api/login", path != "/api/merge" { p += (p.contains("?") ? "&" : "?") + "__sid=" + (s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s) }
         let b = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) }.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         h.engine(p, method, b) { st, text in
-            let j = (text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
-            if st == 401, (j["error"] as? String) == "no_session", retry, let pl = Accounts.current {
-                sid = nil
-                ensureLogin(pl) { ok, _ in if ok { call(path, method: method, body: body, retry: false, cb) } else { cb(st, j) } }
-                return
+            let done: ([String: Any]) -> Void = { j in
+                if st == 401, (j["error"] as? String) == "no_session", retry, let pl = Accounts.current {
+                    sid = nil
+                    ensureLogin(pl) { ok, _ in if ok { call(path, method: method, body: body, retry: false, cb) } else { cb(st, j) } }
+                    return
+                }
+                cb(st, j)
             }
-            cb(st, j)
+            let parse: (String) -> [String: Any] = { t in (t.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:] }
+            // a long answer (a page of channels, a whole guide) is read off the main thread: the screen keeps moving meanwhile
+            if (text as NSString).length > 24_000 {
+                DispatchQueue.global(qos: .userInitiated).async { let j = parse(text); DispatchQueue.main.async { done(j) } }
+            } else { done(parse(text)) }
         }
     }
     private static var waiting: [(Bool, [String: Any]) -> Void]? = nil

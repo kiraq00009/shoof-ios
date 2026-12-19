@@ -71,7 +71,18 @@ final class RowsVC: UIViewController, UICollectionViewDataSource, UICollectionVi
             Api.call("/api/items?type=\(type)&cat=\(Api.q(c.id))&off=0&lim=24") { [weak self] st, j in
                 guard let s = self, my == s.token else { return }
                 let its = st == 200 ? items(j, s.type) : []
-                if !its.isEmpty { s.rows.append(Row(title: c.name, items: its, cat: c.id)); s.cv.insertSections(IndexSet(integer: s.rows.count - 1)); s.state.hide() }
+                if !its.isEmpty {
+                    // «invalid batch updates» (0.14–0.15, right after leaving this tab): a row inserted while the list was off
+                    // screen, before it had read its count again after a reload. Off screen or out of step → a plain reload;
+                    // otherwise the row is added inside the update itself
+                    let r = Row(title: c.name, items: its, cat: c.id), n = s.rows.count
+                    if s.cv.window == nil || s.cv.numberOfSections != n {
+                        s.rows.append(r); s.cv.reloadData()
+                    } else {
+                        s.cv.performBatchUpdates({ s.rows.append(r); s.cv.insertSections(IndexSet(integer: n)) })
+                    }
+                    s.state.hide()
+                }
                 one(k + 1)
             }
         }

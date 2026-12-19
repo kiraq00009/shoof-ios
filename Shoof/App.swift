@@ -193,8 +193,9 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
         AppleVC.endPip()
         LivePreview.stopAll(local: (opts["local"] as? Bool) == true)   // the live tab's small picture lets the line go first: one stream only
         AppDelegate.allowLandscape = true
-        // Apple's player for the films and episodes it can play (picture-in-picture, AirPlay), unless the viewer chose VLC,
-        // the title already failed in it here, or the opener asks for one engine
+        // two players on iPhone: MP4 / MOV / M4V films and episodes (and HLS) in Apple's player (picture-in-picture, AirPlay),
+        // everything else (MKV, TS, live) in VLC; unless the viewer chose VLC always, the title already failed in Apple's
+        // player here (it falls back to VLC at the same second and is remembered), or the opener asks for one engine
         let eng = opts["engine"] as? String ?? ""
         // (the cloud build's touch tests drive VLC's own buttons: they always get VLC)
         if !SelfTest.on && eng != "vlc" && (eng == "apple" || Engines.choice == "auto") && AppleVC.suits(opts) && (eng == "apple" || !Engines.isVlc(AppleVC.key(opts))) {

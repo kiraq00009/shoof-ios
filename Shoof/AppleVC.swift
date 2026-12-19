@@ -29,7 +29,7 @@ final class AppleVC: NSObject, AVPlayerViewControllerDelegate {
     private var lastT: Double = 0
     private var forced: Bool { (o["engine"] as? String) == "apple" }
 
-    /* ── when this engine is used ── */
+    /* ── when this engine is used: the containers Apple plays itself (MP4 / M4V / MOV) and HLS; never MKV, TS or live ── */
     static func playable(_ u: String) -> Bool {
         let path = (URL(string: u)?.path ?? u).lowercased()
         return [".mp4", ".m4v", ".mov", ".m3u8"].contains { path.hasSuffix($0) }
@@ -270,6 +270,14 @@ enum Engines {
         guard !key.isEmpty, list.contains(key) else { return }
         Store.d.set(list.filter { $0 != key }, forKey: K)
     }
-    /// the viewer's choice: "vlc" (the default: VLC for everything) or "auto" (Apple's player for what it plays, VLC for the rest)
-    static var choice: String { get { Store.d.string(forKey: "engine") ?? "vlc" } set { Store.d.set(newValue, forKey: "engine") } }
+    /// the viewer's choice: "auto" (the default, as agreed for iPhone: films and episodes in MP4 / MOV / M4V (and HLS) in Apple's
+    /// player, everything else (MKV, TS, live) in VLC) or "vlc" (VLC for everything).
+    /// 0.16 made "auto" the default: a "vlc" kept from when VLC was the default is let go once
+    static var choice: String {
+        get {
+            if !Store.d.bool(forKey: "engine16") { Store.d.set(true, forKey: "engine16"); Store.d.removeObject(forKey: "engine") }
+            return Store.d.string(forKey: "engine") ?? "auto"
+        }
+        set { Store.d.set(true, forKey: "engine16"); Store.d.set(newValue, forKey: "engine") }
+    }
 }

@@ -47,6 +47,14 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private var osdT: Timer?
     private var sleepT: Timer?, sleepAt: Date?
     private var snd = "std", fit = "contain", cue = "m", rate: Float = 1
+    /* upright the whole picture shows (letterboxed) unless the viewer picks another fit while upright */
+    private var fitPicked = false, fitSize = CGSize.zero
+    private var upright: Bool { view.bounds.height > view.bounds.width }
+    private var fitNow: String { upright && !fitPicked ? "contain" : fit }
+    /// the menu panel (settings, tracks, number pad, media facts)
+    private var menu: PMenu?
+    /// a soft dark band behind the top and the bottom buttons: they stay readable over a bright picture or a channel's logo
+    private let topShade = CAGradientLayer(), botShade = CAGradientLayer()
     private var cropC: UnsafeMutablePointer<CChar>?, ratioC: UnsafeMutablePointer<CChar>?
     private var ids: [String] = []             // live: channel ids (multi-view asks the page for other accounts' copies)
     private var lineMax: Int { ((o["account"] as? [String: Any])?["max"] as? Int) ?? 0 }
@@ -193,7 +201,11 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     }
     private func buildOverlay() {
         overlay.frame = view.bounds; overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.2)
+        topShade.colors = [UIColor.black.withAlphaComponent(0.82).cgColor, UIColor.black.withAlphaComponent(0.45).cgColor, UIColor.black.withAlphaComponent(0).cgColor]
+        topShade.locations = [0, 0.55, 1]
+        botShade.colors = [UIColor.black.withAlphaComponent(0).cgColor, UIColor.black.withAlphaComponent(0.72).cgColor]
+        overlay.layer.insertSublayer(topShade, at: 0); overlay.layer.insertSublayer(botShade, at: 0)
         view.addSubview(overlay)
         let g = overlay.safeAreaLayoutGuide
 
@@ -374,7 +386,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive t: UITouch) -> Bool {
         // the buttons, the seek bar and the lists keep their own touches
         var v = t.view
-        while let x = v { if x is UIControl || x is UITableView { return false }; v = x.superview }
+        while let x = v { if x is UIControl || x is UITableView || x is PMenu { return false }; v = x.superview }
         return true
     }
 
@@ -754,41 +766,60 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     }
     @objc private func tracksTap() { trackSheet(audio: false, subs: true, from: tracksB) }
     @objc private func audioTap() { trackSheet(audio: true, subs: false, from: audioB) }
-    /// the audio tracks and / or the subtitles the stream really has (and a subtitle file from the phone)
+    /// the audio tracks and / or the subtitles the stream really has (and a subtitle file from the phone), in the menu panel
     private func trackSheet(audio: Bool, subs: Bool, from anchor: UIView) {
-        let a = UIAlertController(title: audio && subs ? tr("الصوت والترجمة", "Audio & subtitles") : audio ? tr("الصوت", "Audio") : tr("الترجمة", "Subtitles"), message: nil, preferredStyle: .actionSheet)
+        showMenu(trackPage(audio: audio, subs: subs))
+        showOverlay()
+    }
+    private func trackPage(audio: Bool, subs: Bool) -> PPage {
+        PPage(title: audio && subs ? tr("الصوت والترجمة", "Audio & subtitles") : audio ? tr("الصوت", "Audio") : tr("الترجمة", "Subtitles"),
+              make: { [weak self] in self?.trackRows(audio: audio, subs: subs) ?? [] })
+    }
+    private func trackRows(audio: Bool, subs: Bool) -> [PRow] {
+        var R: [PRow] = []
         let an = audio ? ((player.audioTrackNames as? [Any]) ?? []) : [], ai = audio ? ((player.audioTrackIndexes as? [Any]) ?? []) : []
         for (n, i) in zip(an, ai) {
             guard let idx = (i as? NSNumber)?.int32Value, idx >= 0 else { continue }
-            let on = idx == player.currentAudioTrackIndex
-            a.addAction(UIAlertAction(title: (on ? "✓ " : "") + "🔊 " + "\(n)", style: .default) { [weak self] _ in self?.player.currentAudioTrackIndex = idx })
+            R.append(PRow(kind: .option, title: "\(n)", on: idx == player.currentAudioTrackIndex, act: { [weak self] in self?.player.currentAudioTrackIndex = idx }))
         }
         let sn = subs ? ((player.videoSubTitlesNames as? [Any]) ?? []) : [], si = subs ? ((player.videoSubTitlesIndexes as? [Any]) ?? []) : []
         for (n, i) in zip(sn, si) {
             guard let idx = (i as? NSNumber)?.int32Value else { continue }
-            let on = idx == player.currentVideoSubTitleIndex
             let name = idx < 0 ? tr("بلا ترجمة", "No subtitles") : "\(n)"
-            a.addAction(UIAlertAction(title: (on ? "✓ " : "") + "💬 " + name, style: .default) { [weak self] _ in self?.player.currentVideoSubTitleIndex = idx })
+            R.append(PRow(kind: .option, title: name, on: idx == player.currentVideoSubTitleIndex, act: { [weak self] in self?.player.currentVideoSubTitleIndex = idx }))
         }
         if !live && subs {
-            a.addAction(UIAlertAction(title: "📄 " + tr("ملفّ ترجمة من جهازك…", "Subtitle file from this phone…"), style: .default) { [weak self] _ in self?.pickSub() })
+            R.append(PRow(kind: .action, title: tr("ملفّ ترجمة من جهازك…", "Subtitle file from this phone…"), icon: "doc.text", act: { [weak self] in self?.pickSub() }))
             if subURL != nil {
                 let sh = String(format: "%+.1f", subShift)
-                a.addAction(UIAlertAction(title: "⏪ " + tr("قدّمها نصّ ثانية", "Earlier ½s") + "  (" + sh + ")", style: .default) { [weak self] _ in self?.shiftSub(-0.5) })
-                a.addAction(UIAlertAction(title: "⏩ " + tr("أخّرها نصّ ثانية", "Later ½s") + "  (" + sh + ")", style: .default) { [weak self] _ in self?.shiftSub(0.5) })
-                if subShift != 0 { a.addAction(UIAlertAction(title: "↺ " + tr("رجّع التوقيت", "Reset timing"), style: .default) { [weak self] _ in self?.shiftSub(0) }) }
-                a.addAction(UIAlertAction(title: "✕ " + tr("شيل الملفّ", "Remove the file") + " · " + subName, style: .destructive) { [weak self] _ in self?.dropSub() })
+                R.append(PRow(kind: .stay, title: tr("قدّمها نصّ ثانية", "Earlier ½s"), value: sh, icon: "gobackward", act: { [weak self] in self?.shiftSub(-0.5) }))
+                R.append(PRow(kind: .stay, title: tr("أخّرها نصّ ثانية", "Later ½s"), value: sh, icon: "goforward", act: { [weak self] in self?.shiftSub(0.5) }))
+                if subShift != 0 { R.append(PRow(kind: .stay, title: tr("رجّع التوقيت", "Reset timing"), icon: "arrow.counterclockwise", act: { [weak self] in self?.shiftSub(0) })) }
+                R.append(PRow(kind: .action, title: tr("شيل الملفّ", "Remove the file"), value: subName, icon: "xmark.circle", act: { [weak self] in self?.dropSub() }))
             }
         }
-        if an.isEmpty && sn.isEmpty && (live || !subs) { a.message = tr("ماكو مسارات ثانية بهذا البثّ", "No other tracks in this stream") }
-        a.addAction(UIAlertAction(title: tr("إلغاء", "Cancel"), style: .cancel))
-        if let pop = a.popoverPresentationController { pop.sourceView = anchor; pop.sourceRect = anchor.bounds }
-        present(a, animated: true)
-        showOverlay()
+        if an.isEmpty && sn.isEmpty && (live || !subs) { R.append(PRow(kind: .info, title: tr("ماكو مسارات ثانية بهذا البثّ", "No other tracks in this stream"))) }
+        return R
+    }
+    /// the name of the track in use, from VLC's own lists ("" when it has none)
+    private func trackName(_ names: Any?, _ idx: Any?, _ cur: Int32) -> String {
+        let n = (names as? [Any]) ?? [], i = (idx as? [Any]) ?? []
+        for (a, b) in zip(n, i) where (b as? NSNumber)?.int32Value == cur { return "\(a)" }
+        return ""
+    }
+    /// the menu panel: a page opens inside the panel already up (with a back arrow), or the panel itself opens
+    private func showMenu(_ p: PPage) {
+        if let m = menu, m.superview != nil { m.push(p); return }
+        let m = PMenu(rtl: ar)
+        m.frame = view.bounds; m.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        m.onClose = { [weak self] in self?.menu = nil; self?.hideAt = Date().addingTimeInterval(3) }
+        view.addSubview(m)
+        menu = m
+        m.open(p)
     }
     /* ── settings (the website player's menu) ── */
     private func osd(_ s: String) {
-        osdL.text = "   " + s + "   "; osdL.isHidden = false
+        osdL.text = "   " + s + "   "; osdL.isHidden = false; view.bringSubviewToFront(osdL)
         osdT?.invalidate(); osdT = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in self?.osdL.isHidden = true }
     }
     /* a programme reminder from the page, shown over the video for a while */
@@ -797,16 +828,13 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         osdT?.invalidate(); osdT = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in self?.osdL.isHidden = true }
     }
     private func pref(_ k: String, _ v: String) { host?.js("window.__shoofPref&&window.__shoofPref(" + WebVC.jsString(k) + "," + WebVC.jsString(v) + ")") }
+    /// a list of choices in the menu panel (inside the settings when they are open); the choice now has the check
     private func sheet(_ title: String, _ items: [(String, Bool, () -> Void)]) {
-        let a = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
-        for it in items { let f = it.2; a.addAction(UIAlertAction(title: (it.1 ? "✓ " : "") + it.0, style: .default) { _ in f() }) }
-        a.addAction(UIAlertAction(title: tr("إلغاء", "Cancel"), style: .cancel))
-        if let pop = a.popoverPresentationController { pop.sourceView = setB; pop.sourceRect = setB.bounds }
-        present(a, animated: true)
+        showMenu(PPage(title: title, make: { items.map { it in PRow(kind: .option, title: it.0, on: it.1, act: it.2) } }))
         showOverlay()
     }
     private var sndName: String { snd == "night" ? tr("ليلي", "Night") : tr("عادي", "Normal") }
-    private var fitName: String { fit == "cover" ? tr("ملء الشاشة", "Fill") : fit == "fill" ? tr("مطّ", "Stretch") : tr("كامل الصورة", "Fit") }
+    private var fitName: String { fitNow == "cover" ? tr("ملء الشاشة", "Fill") : fitNow == "fill" ? tr("مطّ", "Stretch") : tr("كامل الصورة", "Fit") }
     private var cueName: String { cue == "s" ? tr("صغير", "Small") : cue == "l" ? tr("كبير", "Large") : tr("وسط", "Medium") }
     /// the video renditions VLC really found (a quality choice only when there are two or more)
     private var videoTracks: [(String, Int32)] {
@@ -878,38 +906,52 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         })
     }
     @objc private func settingsTap() {
-        var items: [(String, Bool, () -> Void)] = []
+        showMenu(PPage(title: tr("الإعدادات", "Settings"), make: { [weak self] in self?.mainRows() ?? [] }))
+        showOverlay()
+    }
+    /// the settings page: each row shows its value now and opens its own list
+    private func mainRows() -> [PRow] {
+        var R: [PRow] = []
+        let aName = trackName(player.audioTrackNames, player.audioTrackIndexes, player.currentAudioTrackIndex)
+        R.append(PRow(kind: .link, title: tr("الصوت (المسار)", "Audio track"), value: aName, icon: "speaker.wave.2", act: { [weak self] in
+            guard let s = self else { return }; s.showMenu(s.trackPage(audio: true, subs: false)) }))
+        let sIdx = player.currentVideoSubTitleIndex
+        let sName = sIdx < 0 ? (subURL != nil ? subName : tr("طافية", "Off")) : trackName(player.videoSubTitlesNames, player.videoSubTitlesIndexes, sIdx)
+        R.append(PRow(kind: .link, title: tr("الترجمة", "Subtitles"), value: sName, icon: "captions.bubble", act: { [weak self] in
+            guard let s = self else { return }; s.showMenu(s.trackPage(audio: false, subs: true)) }))
+        R.append(PRow(kind: .link, title: tr("حجم الترجمة", "Subtitle size"), value: cueName, icon: "textformat.size", act: { [weak self] in self?.cueMenu() }))
         if !copies.isEmpty {
-            let cur = currentQ
-            items.append((tr("الجودة", "Quality") + (cur.isEmpty ? "" : ": " + cur), false, { [weak self] in self?.copiesMenu() }))
+            R.append(PRow(kind: .link, title: tr("الجودة", "Quality"), value: currentQ, icon: "rectangle.stack", act: { [weak self] in self?.copiesMenu() }))
         }
-        if videoTracks.count > 1 { items.append((copies.isEmpty ? tr("الجودة", "Quality") : tr("مسار الفيديو", "Video track"), false, { [weak self] in self?.qualityMenu() })) }
-        items.append((tr("الترجمة", "Subtitles"), false, { [weak self] in guard let s = self else { return }; s.trackSheet(audio: false, subs: true, from: s.setB) }))
-        items.append((tr("الصوت (المسار)", "Audio track"), false, { [weak self] in guard let s = self else { return }; s.trackSheet(audio: true, subs: false, from: s.setB) }))
-        if !live { items.append((tr("السرعة", "Speed") + ": " + speedName(rate), false, { [weak self] in self?.speedMenu() })) }
-        items.append((tr("الصوت", "Sound") + ": " + sndName, false, { [weak self] in self?.soundMenu() }))
-        items.append((tr("الصورة", "Picture") + ": " + fitName, false, { [weak self] in self?.fitMenu() }))
-        items.append((tr("حجم الترجمة", "Subtitle size") + ": " + cueName, false, { [weak self] in self?.cueMenu() }))
+        let vt = videoTracks
+        if vt.count > 1 {
+            let cur = vt.first(where: { $0.1 == player.currentVideoTrackIndex })?.0 ?? ""
+            R.append(PRow(kind: .link, title: copies.isEmpty ? tr("الجودة", "Quality") : tr("مسار الفيديو", "Video track"), value: cur, icon: "film", act: { [weak self] in self?.qualityMenu() }))
+        }
+        R.append(PRow(kind: .link, title: tr("حجم الصورة", "Picture size"), value: fitName, icon: "aspectratio", act: { [weak self] in self?.fitMenu() }))
+        if !live { R.append(PRow(kind: .link, title: tr("السرعة", "Speed"), value: speedName(rate), icon: "speedometer", act: { [weak self] in self?.speedMenu() })) }
+        R.append(PRow(kind: .link, title: tr("الصوت", "Sound"), value: sndName, icon: "waveform", act: { [weak self] in self?.soundMenu() }))
         let left = sleepAt.map { max(1, Int(ceil($0.timeIntervalSinceNow / 60))) }
-        items.append((tr("مؤقّت النوم", "Sleep timer") + ": " + (left.map { L.arCount(tr("بعد \($0) دقيقة", "in \($0) min")) } ?? tr("طافي", "Off")), false, { [weak self] in self?.sleepMenu() }))
+        R.append(PRow(kind: .link, title: tr("مؤقّت النوم", "Sleep timer"), value: left.map { L.arCount(tr("بعد \($0) دقيقة", "in \($0) min")) } ?? tr("طافي", "Off"),
+                      icon: "moon.zzz", act: { [weak self] in self?.sleepMenu() }))
         if isEp {
-            items.append((tr("الحلقة التالية تلقائيًّا", "Auto-play next episode") + ": " + (autoNext ? tr("شغّال", "On") : tr("طافي", "Off")), false, { [weak self] in
+            R.append(PRow(kind: .toggle, title: tr("الحلقة التالية تلقائيًّا", "Auto-play next episode"), icon: "forward.end", on: autoNext, act: { [weak self] in
                 guard let s = self else { return }
                 s.autoNext.toggle(); Store.autoNext = s.autoNext
                 s.osd(s.tr("الحلقة التالية تلقائيًّا: ", "Auto-play next: ") + (s.autoNext ? s.tr("شغّال", "On") : s.tr("طافي", "Off")))
             }))
         }
-        items.append((tr("معلومات الوسائط", "Media info"), false, { [weak self] in self?.mediaInfo() }))
+        R.append(PRow(kind: .link, title: tr("معلومات الوسائط", "Media info"), icon: "info.circle", act: { [weak self] in self?.mediaInfo() }))
         // the same title in Apple's player, from this second: picture-in-picture and AirPlay
         var o2 = o; o2["epIndex"] = k
         if !live && mv == nil && AppleVC.suits(o2) {
-            items.append(("📺 " + tr("صورة داخل صورة وإير بلاي (مشغّل أبل)", "Picture-in-picture & AirPlay (Apple player)"), false, { [weak self] in
+            R.append(PRow(kind: .action, title: tr("صورة داخل صورة وإير بلاي (مشغّل أبل)", "Picture-in-picture & AirPlay (Apple player)"), icon: "pip", act: { [weak self] in
                 guard let s = self, let h = s.host else { return }
                 var o3 = s.o; o3["epIndex"] = s.k; o3["startAt"] = s.resumeAt(); o3["engine"] = "apple"
                 s.close(then: { h.openPlayer(o3) })
             }))
         }
-        sheet(tr("الإعدادات", "Settings"), items)
+        return R
     }
     private func speedName(_ r: Float) -> String { r == 1 ? "1×" : String(format: "%g×", r) }
     private func speedMenu() {
@@ -931,15 +973,17 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         } else if player.equalizerEnabled { player.equalizerEnabled = false }
     }
     private func fitMenu() {
-        sheet(tr("الصورة", "Picture"), [("contain", tr("كامل الصورة", "Fit")), ("cover", tr("ملء الشاشة (يقصّ الأطراف)", "Fill (crops the edges)")), ("fill", tr("مطّ على الشاشة", "Stretch"))].map { (z: (String, String)) -> (String, Bool, () -> Void) in
-            (z.1, fit == z.0, { [weak self] in guard let s = self else { return }; s.fit = z.0; s.pref("fit", z.0); s.applyFit(); s.osd(s.fitName) })
+        sheet(tr("حجم الصورة", "Picture size"), [("contain", tr("كامل الصورة", "Fit")), ("cover", tr("ملء الشاشة (يقصّ الأطراف)", "Fill (crops the edges)")), ("fill", tr("مطّ على الشاشة", "Stretch"))].map { (z: (String, String)) -> (String, Bool, () -> Void) in
+            (z.1, fitNow == z.0, { [weak self] in guard let s = self else { return }; if s.upright { s.fitPicked = true }; s.fit = z.0; s.pref("fit", z.0); s.applyFit(); s.osd(s.fitName) })
         })
     }
     private func applyFit() {
-        let b = view.bounds, w = Int(max(b.width, b.height)), h = Int(min(b.width, b.height))
+        // the screen's own shape now (upright or landscape); upright shows the whole picture unless the viewer chose otherwise there
+        let b = view.bounds, w = Int(b.width), h = Int(b.height)
         let screen = w > 0 && h > 0 ? "\(w):\(h)" : "16:9"
         free(cropC); free(ratioC); cropC = nil; ratioC = nil
-        if fit == "cover" { cropC = strdup(screen) } else if fit == "fill" { ratioC = strdup(screen) }
+        let f = fitNow
+        if f == "cover" { cropC = strdup(screen) } else if f == "fill" { ratioC = strdup(screen) }
         player.videoCropGeometry = cropC
         player.videoAspectRatio = ratioC
     }
@@ -957,7 +1001,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     }
     private func sleepMenu() {
         sheet(tr("مؤقّت النوم", "Sleep timer"), [0, 15, 30, 60, 90].map { (n: Int) -> (String, Bool, () -> Void) in
-            (n == 0 ? tr("طافي", "Off") : tr("\(n) دقيقة", "\(n) min"), false, { [weak self] in self?.setSleep(n) })
+            (n == 0 ? tr("طافي", "Off") : tr("\(n) دقيقة", "\(n) min"), n == 0 && sleepAt == nil, { [weak self] in self?.setSleep(n) })
         })
     }
     private func setSleep(_ n: Int) {
@@ -970,20 +1014,53 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
 
     /* ── number pad: type a channel number, or go back to the previous channel ── */
     @objc private func padTap() {
-        let a = UIAlertController(title: tr("رقم القناة", "Channel number"), message: nil, preferredStyle: .alert)
-        a.addTextField { t in t.keyboardType = .numberPad; t.textAlignment = .center; t.font = .monospacedDigitSystemFont(ofSize: 22, weight: .bold) }
-        a.addAction(UIAlertAction(title: tr("روح", "Go"), style: .default) { [weak self, weak a] _ in
-            if let n = Int(a?.textFields?.first?.text ?? ""), n > 0 { self?.numberGo(n) }
-        })
-        if lastK >= 0 && urls.indices.contains(lastK) && mv == nil {
-            a.addAction(UIAlertAction(title: tr("السابقة", "Last") + " · " + names[lastK], style: .default) { [weak self] _ in
-                guard let s = self else { return }
+        showMenu(PPage(title: tr("رقم القناة", "Channel number"), make: { [weak self] in
+            guard let s = self, s.lastK >= 0, s.urls.indices.contains(s.lastK), s.names.indices.contains(s.lastK), s.mv == nil else { return [] }
+            return [PRow(kind: .action, title: s.tr("السابقة", "Last"), value: s.names[s.lastK], icon: "arrow.uturn.backward", act: { [weak self] in
+                guard let s = self, s.urls.indices.contains(s.lastK) else { return }
                 let to = s.lastK; s.go(to); s.osd(s.names[to])
-            })
-        }
-        a.addAction(UIAlertAction(title: tr("إلغاء", "Cancel"), style: .cancel))
-        present(a, animated: true)
+            })]
+        }, top: { [weak self] in self?.numPad() ?? UIView() }))
         showOverlay()
+    }
+    /// the digits, typed on big keys inside the panel (no keyboard over the picture)
+    private func numPad() -> UIView {
+        let box = UIStackView(); box.axis = .vertical; box.spacing = 8
+        box.isLayoutMarginsRelativeArrangement = true; box.layoutMargins = UIEdgeInsets(top: 4, left: 6, bottom: 8, right: 6)
+        let shown = UILabel(); shown.font = .monospacedDigitSystemFont(ofSize: 30, weight: .heavy); shown.textColor = .white; shown.textAlignment = .center
+        shown.text = "–"; shown.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        box.addArrangedSubview(shown)
+        let typed = PadTyped()
+        let acc = UIColor(red: 1, green: 0.54, blue: 0.07, alpha: 1)
+        var row: UIStackView? = nil
+        for (i, key) in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "del", "0", "go"].enumerated() {
+            if i % 3 == 0 {
+                let r = UIStackView(); r.axis = .horizontal; r.spacing = 8; r.distribution = .fillEqually; r.semanticContentAttribute = .forceLeftToRight
+                box.addArrangedSubview(r); row = r
+            }
+            let b = UIButton(type: .system)
+            b.layer.cornerRadius = 12; b.heightAnchor.constraint(equalToConstant: 48).isActive = true
+            b.backgroundColor = UIColor(white: 1, alpha: 0.08); b.tintColor = .white
+            if key == "go" {
+                b.setTitle(tr("روح", "Go"), for: .normal); b.backgroundColor = acc
+                b.setTitleColor(UIColor(red: 0.08, green: 0.05, blue: 0, alpha: 1), for: .normal); b.titleLabel?.font = .systemFont(ofSize: 18, weight: .heavy)
+            } else if key == "del" {
+                b.setImage(UIImage(systemName: "delete.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)), for: .normal)
+                b.accessibilityLabel = tr("امسح", "Delete")
+            } else {
+                b.setTitle(key, for: .normal); b.setTitleColor(.white, for: .normal); b.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 22, weight: .bold)
+            }
+            b.addAction(UIAction { [weak self, weak shown] _ in
+                if key == "go" {
+                    guard let s = self, let n = Int(typed.s), n > 0 else { return }
+                    s.menu?.close(); s.numberGo(n); return
+                }
+                if key == "del" { if !typed.s.isEmpty { typed.s.removeLast() } } else if typed.s.count < 5 { typed.s += key }
+                shown?.text = typed.s.isEmpty ? "–" : typed.s
+            }, for: .touchUpInside)
+            row?.addArrangedSubview(b)
+        }
+        return box
     }
     private func numberGo(_ n: Int) {
         if let i = nos.firstIndex(of: n) {
@@ -1114,7 +1191,17 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
             for (i, s) in m.enumerated() { s.view.frame = CGRect(x: CGFloat(i % 2) * (w + gap), y: CGFloat(i / 2) * (h + gap), width: w, height: h) }
         }
     }
-    override func viewDidLayoutSubviews() { super.viewDidLayoutSubviews(); if mv != nil { mvLayout() } }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if mv != nil { mvLayout() }
+        let b = overlay.bounds, sa = view.safeAreaInsets
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        topShade.frame = CGRect(x: 0, y: 0, width: b.width, height: sa.top + 120)
+        botShade.frame = CGRect(x: 0, y: b.height - sa.bottom - 150, width: b.width, height: sa.bottom + 150)
+        CATransaction.commit()
+        // turned (upright and landscape): the picture's fit is worked out again for the new shape
+        if view.bounds.size != fitSize { fitSize = view.bounds.size; applyFit() }
+    }
     @objc private func mvTapSlot(_ g: UITapGestureRecognizer) {
         guard let i = g.view?.tag else { return }
         if i == mvFocus { tapped() } else { mvSetFocus(i); showOverlay() }
@@ -1519,8 +1606,10 @@ extension PlayerVC {
     }
     @objc fileprivate func pinched(_ g: UIPinchGestureRecognizer) {
         guard !locked, mv == nil, g.state == .ended else { return }
-        let to = g.scale > 1.15 ? "cover" : g.scale < 0.87 ? "contain" : fit
-        guard to != fit else { return }
+        let now = fitNow
+        let to = g.scale > 1.15 ? "cover" : g.scale < 0.87 ? "contain" : now
+        guard to != now else { return }
+        if upright { fitPicked = true }
         fit = to; pref("fit", to); applyFit(); osd(fitName)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
@@ -1585,10 +1674,14 @@ extension PlayerVC {
 
     /* ── media facts: what is really playing ── */
     fileprivate func mediaInfo() {
-        var L: [String] = []
-        L.append(tr("المحرّك", "Engine") + ": VLC")
+        showMenu(PPage(title: tr("معلومات الوسائط", "Media info"), make: { [weak self] in self?.mediaRows() ?? [] }))
+        showOverlay()
+    }
+    fileprivate func mediaRows() -> [PRow] {
+        var L: [(String, String)] = []
+        L.append((tr("المحرّك", "Engine"), "VLC"))
         let vs = player.videoSize
-        if vs.width > 0 { L.append(tr("الصورة", "Picture") + ": \(Int(vs.width))×\(Int(vs.height))") }
+        if vs.width > 0 { L.append((tr("الصورة", "Picture"), "\(Int(vs.width))×\(Int(vs.height))")) }
         var vc = "", ac = "", ch = 0, fps = 0.0
         for case let t as [String: Any] in (player.media?.tracksInformation ?? []) {
             let ty = t[VLCMediaTracksInformationType] as? String ?? ""
@@ -1603,15 +1696,13 @@ extension PlayerVC {
                 ch = (t[VLCMediaTracksInformationAudioChannelsNumber] as? NSNumber)?.intValue ?? 0
             }
         }
-        if !vc.isEmpty { L.append(tr("ترميز الصورة", "Video codec") + ": " + vc + (fps > 0 ? String(format: " · %.0f fps", fps) : "")) }
-        if !ac.isEmpty { L.append(tr("ترميز الصوت", "Audio codec") + ": " + ac + (ch > 0 ? " · \(ch) ch" : "")) }
-        if mFirst >= 0 { L.append(tr("أوّل صورة بعد", "First picture after") + String(format: ": %.1f ", mFirst) + tr("ث", "s")) }
-        if rdBps > 0 { L.append(tr("سرعة الاستقبال", "Download speed") + String(format: ": %.1f ", rdBps / 1e6) + tr("ميغابت/ث", "Mbps")) }
-        if let st = player.media?.statistics, st.lostPictures > 0 { L.append(tr("صور فايتة", "Dropped frames") + ": \(st.lostPictures)") }
-        if mStalls > 0 { L.append(tr("تقطيع", "Stalls") + ": \(mStalls)") }
-        let a = UIAlertController(title: tr("معلومات الوسائط", "Media info"), message: L.joined(separator: "\n"), preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: tr("تمام", "OK"), style: .cancel))
-        present(a, animated: true)
+        if !vc.isEmpty { L.append((tr("ترميز الصورة", "Video codec"), vc + (fps > 0 ? String(format: " · %.0f fps", fps) : ""))) }
+        if !ac.isEmpty { L.append((tr("ترميز الصوت", "Audio codec"), ac + (ch > 0 ? " · \(ch) ch" : ""))) }
+        if mFirst >= 0 { L.append((tr("أوّل صورة بعد", "First picture after"), String(format: "%.1f ", mFirst) + tr("ث", "s"))) }
+        if rdBps > 0 { L.append((tr("سرعة الاستقبال", "Download speed"), String(format: "%.1f ", rdBps / 1e6) + tr("ميغابت/ث", "Mbps"))) }
+        if let st = player.media?.statistics, st.lostPictures > 0 { L.append((tr("صور فايتة", "Dropped frames"), "\(st.lostPictures)")) }
+        if mStalls > 0 { L.append((tr("تقطيع", "Stalls"), "\(mStalls)")) }
+        return L.map { PRow(kind: .info, title: $0.0, value: $0.1) }
     }
 
     /* ── the playback report (numbers only: no address, no title, no account) ── */
@@ -1631,3 +1722,6 @@ extension PlayerVC {
         URLSession.shared.dataTask(with: r) { _, _, _ in }.resume()
     }
 }
+
+/// the digits typed on the number pad (shared by its keys)
+private final class PadTyped { var s = "" }

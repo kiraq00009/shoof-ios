@@ -408,18 +408,72 @@ final class LiveCell: UITableViewCell {
     }
 }
 
+/// a category line (a phone: the whole list of categories; a wide iPad: the left column): sign, name, channel count when known, chevron
+final class CatCell: UITableViewCell {
+    static let id = "lcat"
+    private let card = UIView(), signBox = UIView(), sign = UIImageView(), name = UILabel(), count = UILabel(), chev = UIImageView()
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear; contentView.backgroundColor = .clear; selectionStyle = .none
+        card.backgroundColor = Theme.s1; card.layer.cornerRadius = 12; card.layer.borderWidth = 1; card.layer.borderColor = Theme.line.cgColor
+        signBox.backgroundColor = Theme.acc.withAlphaComponent(0.14); signBox.layer.cornerRadius = 9
+        sign.contentMode = .scaleAspectFit; sign.tintColor = Theme.acc
+        name.font = Theme.font(15, .semibold); name.textColor = Theme.tx; name.numberOfLines = 1
+        count.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold); count.textColor = Theme.tx3
+        chev.image = UIImage(systemName: L.rtl ? "chevron.left" : "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold))
+        chev.tintColor = Theme.tx3; chev.contentMode = .center
+        sign.translatesAutoresizingMaskIntoConstraints = false; signBox.addSubview(sign)
+        let row = UIStackView(arrangedSubviews: [signBox, name, count, chev]); row.axis = .horizontal; row.alignment = .center; row.spacing = 12
+        name.setContentHuggingPriority(.defaultLow, for: .horizontal); name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        [signBox, count, chev].forEach { $0.setContentHuggingPriority(.required, for: .horizontal); $0.setContentCompressionResistancePriority(.required, for: .horizontal) }
+        card.translatesAutoresizingMaskIntoConstraints = false; contentView.addSubview(card)
+        row.translatesAutoresizingMaskIntoConstraints = false; card.addSubview(row)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 3), card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -3),
+            card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12), card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
+            row.topAnchor.constraint(equalTo: card.topAnchor), row.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10), row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            signBox.widthAnchor.constraint(equalToConstant: 34), signBox.heightAnchor.constraint(equalToConstant: 34),
+            sign.centerXAnchor.constraint(equalTo: signBox.centerXAnchor), sign.centerYAnchor.constraint(equalTo: signBox.centerYAnchor),
+            sign.widthAnchor.constraint(equalToConstant: 18), sign.heightAnchor.constraint(equalToConstant: 18),
+            chev.widthAnchor.constraint(equalToConstant: 14)
+        ])
+        isAccessibilityElement = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func setHighlighted(_ h: Bool, animated: Bool) { super.setHighlighted(h, animated: animated); card.alpha = h ? 0.72 : 1 }
+    func set(_ n: String, sign s: String, count c: Int?, on: Bool, chevron: Bool) {
+        name.text = n
+        sign.image = UIImage(systemName: s, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        count.text = c.map { "\($0)" }; count.isHidden = c == nil
+        chev.isHidden = !chevron
+        card.backgroundColor = on ? Theme.acc.withAlphaComponent(0.16) : Theme.s1
+        card.layer.borderColor = (on ? Theme.acc : Theme.line).cgColor
+        name.font = Theme.font(15, on ? .bold : .semibold)
+        accessibilityLabel = c.map { n + ", \($0)" } ?? n
+        accessibilityTraits = on ? [.button, .selected] : .button
+    }
+}
+
 final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private var cats: [(id: String, name: String)] = []
+    private var catIcons: [String] = []                    // each category's sign, worked out once (not on every scroll)
+    private var catCount: [String: Int] = [:]              // channels per category, once it was opened (nothing made up)
     private var pick = 0
     private var list: [Item] = []
     private var total = 0, loadingMore = false, token = 0
-    private let chips = Chips()
     private let kinds = Chips()
-    private lazy var bar: UIStackView = { let b = UIStackView(arrangedSubviews: [kinds, chips]); b.axis = .vertical; kinds.isHidden = true; return b }()
+    private lazy var bar: UIStackView = { let b = UIStackView(arrangedSubviews: [kinds]); b.axis = .vertical; kinds.isHidden = true; return b }()
     private var kindLists: [[(id: String, name: String)]] = []
     private let table = UITableView(frame: .zero, style: .plain)
     private let catTable = UITableView(frame: .zero, style: .plain)
     private let state = StateView()
+    /* a phone: the categories as a list down the screen; a tap opens that category's channels in the same place,
+       with a back line over them (the list of categories keeps its place) */
+    private var inList = false
+    private var opened: String?
+    private let phoneBox = UIView(), chanCol = UIStackView()
+    private let backBar = UIControl(), backSign = UIImageView(), backTitle = UILabel(), backCount = UILabel()
     /* the top: the picture, the channel's line, the three guide cards */
     private let preview = LivePreview()
     private let top = UIStackView()
@@ -440,16 +494,20 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         view.backgroundColor = Theme.bg
         navigationItem.title = L.t("live")
         navigationItem.rightBarButtonItem = searchButton(self)
-        table.backgroundColor = Theme.bg; table.separatorStyle = .none; table.rowHeight = UITableView.automaticDimension; table.estimatedRowHeight = 64
+        // one fixed height for every channel line: thousands of rows are never measured one by one
+        table.backgroundColor = Theme.bg; table.separatorStyle = .none; table.rowHeight = 64; table.estimatedRowHeight = 64
         table.register(LiveCell.self, forCellReuseIdentifier: LiveCell.id)
         table.dataSource = self; table.delegate = self
         table.setContentHuggingPriority(UILayoutPriority(1), for: .vertical); table.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
         table.setContentCompressionResistancePriority(UILayoutPriority(1), for: .vertical)
-        catTable.backgroundColor = Theme.bg; catTable.separatorStyle = .none; catTable.rowHeight = 46
-        catTable.register(UITableViewCell.self, forCellReuseIdentifier: "cat")
-        catTable.dataSource = self; catTable.delegate = self; catTable.isHidden = true
+        catTable.backgroundColor = Theme.bg; catTable.separatorStyle = .none; catTable.rowHeight = 60; catTable.estimatedRowHeight = 60
+        catTable.contentInset = UIEdgeInsets(top: 4, left: 0, bottom: 8, right: 0)
+        catTable.register(CatCell.self, forCellReuseIdentifier: CatCell.id)
+        catTable.dataSource = self; catTable.delegate = self
+        catTable.accessibilityIdentifier = "live.cats"
         catTable.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
         catTable.setContentCompressionResistancePriority(UILayoutPriority(1), for: .vertical)
+        buildBack()
         buildTop()
         left.axis = .vertical; left.spacing = 0
         outer.translatesAutoresizingMaskIntoConstraints = false
@@ -461,16 +519,17 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         ])
         arrange(view.bounds.width >= 900)      // also pins the loading / empty sign over the channel list
         state.onRetry = { [weak self] in self?.loadCats() }
-        chips.onPick = { [weak self] k in self?.pickCat(k) }
         kinds.onPick = { [weak self] g in
-            guard let s = self else { return }
-            s.cats = s.kindLists[g]; s.pick = 0; s.showCats(); s.loadList()
+            guard let s = self, s.kindLists.indices.contains(g) else { return }
+            s.cats = s.kindLists[g]; s.pick = s.firstPick(s.cats); s.showCats()
+            if s.wide == true { s.loadList() } else if !s.cats.isEmpty { s.catTable.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: false) }
         }
-        preview.onChange = { [weak self] in self?.table.reloadData() }
+        // the picture changed (plays / stops): only the lines on screen are painted again, never the whole list
+        preview.onChange = { [weak self] in self?.refreshRows() }
         preview.onFull = { [weak self] in self?.goFull() }
         preview.onClear = { [weak self] in
             guard let s = self else { return }
-            s.cur = nil; s.epg = []; s.epgReq += 1; s.updateTop(); s.table.reloadData()
+            s.cur = nil; s.epg = []; s.epgReq += 1; s.updateTop(); s.refreshRows()
         }
         loadCats()
     }
@@ -478,7 +537,9 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         super.viewWillAppear(animated)
         clock?.invalidate()
         clock = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.minute() }
-        renderEpg(); table.reloadData()
+        renderEpg(); refreshRows()
+        addRecentRow()
+        if !catTable.isHidden { catTable.reloadData() }      // the favourites' / recent counts may have changed meanwhile
     }
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
@@ -523,10 +584,68 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         [preview, infoRow, cardRow, spacer].forEach { top.addArrangedSubview($0) }
     }
     /// a phone (and a narrow iPad): the top, the categories, the channels in one column; a wide iPad: categories | channels | the top
+    /// the line over a category's channels (a phone): back to the categories, the category's sign, name and count
+    private func buildBack() {
+        backBar.backgroundColor = Theme.bg
+        backBar.accessibilityIdentifier = "live.back"; backBar.accessibilityTraits = .button; backBar.isAccessibilityElement = true
+        backBar.addTarget(self, action: #selector(backTap), for: .touchUpInside)
+        let arrow = UIImageView(image: UIImage(systemName: L.rtl ? "chevron.right" : "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .bold)))
+        arrow.tintColor = Theme.acc; arrow.contentMode = .center
+        backSign.tintColor = Theme.acc; backSign.contentMode = .scaleAspectFit
+        backTitle.font = Theme.font(17, .heavy); backTitle.textColor = Theme.tx; backTitle.numberOfLines = 1
+        backCount.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold); backCount.textColor = Theme.tx3
+        let row = UIStackView(arrangedSubviews: [arrow, backSign, backTitle, backCount]); row.axis = .horizontal; row.alignment = .center; row.spacing = 10
+        row.isUserInteractionEnabled = false
+        backTitle.setContentHuggingPriority(.defaultLow, for: .horizontal); backTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        [arrow, backSign, backCount].forEach { $0.setContentHuggingPriority(.required, for: .horizontal); $0.setContentCompressionResistancePriority(.required, for: .horizontal) }
+        let line = UIView(); line.backgroundColor = Theme.line; line.isUserInteractionEnabled = false
+        [row, line].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; backBar.addSubview($0) }
+        NSLayoutConstraint.activate([
+            backBar.heightAnchor.constraint(equalToConstant: 50),
+            row.leadingAnchor.constraint(equalTo: backBar.leadingAnchor, constant: 14), row.trailingAnchor.constraint(equalTo: backBar.trailingAnchor, constant: -16),
+            row.centerYAnchor.constraint(equalTo: backBar.centerYAnchor),
+            arrow.widthAnchor.constraint(equalToConstant: 22), backSign.widthAnchor.constraint(equalToConstant: 20), backSign.heightAnchor.constraint(equalToConstant: 20),
+            line.leadingAnchor.constraint(equalTo: backBar.leadingAnchor), line.trailingAnchor.constraint(equalTo: backBar.trailingAnchor),
+            line.bottomAnchor.constraint(equalTo: backBar.bottomAnchor), line.heightAnchor.constraint(equalToConstant: 1)
+        ])
+        chanCol.axis = .vertical; chanCol.spacing = 0
+    }
+    private func paintBack() {
+        guard pick < cats.count else { return }
+        let c = cats[pick]
+        backTitle.text = c.name
+        backSign.image = UIImage(systemName: pick < catIcons.count ? catIcons[pick] : catSign(c.id, c.name), withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        let n = countOf(c.id)
+        backCount.text = n.map { "\($0)" }; backCount.isHidden = n == nil
+        backBar.accessibilityLabel = L.t("back") + ", " + c.name
+    }
+    @objc private func backTap() {
+        inList = false
+        token += 1; loadingMore = false          // a page still on its way is not wanted any more
+        state.hide()
+        paintMode()
+        catTable.reloadData()                    // the counts learnt meanwhile; the list keeps its place
+    }
+    /// which of the two shows on a phone: the categories, or one category's channels
+    private func paintMode() {
+        let phone = wide != true
+        catTable.isHidden = phone && inList
+        chanCol.isHidden = phone && !inList
+        backBar.isHidden = !phone
+        bar.isHidden = phone && inList
+        catTable.rowHeight = phone ? 60 : 52
+    }
+    private func pin(_ v: UIView, _ to: UIView) -> [NSLayoutConstraint] {
+        v.translatesAutoresizingMaskIntoConstraints = false
+        return [v.topAnchor.constraint(equalTo: to.topAnchor), v.bottomAnchor.constraint(equalTo: to.bottomAnchor),
+                v.leadingAnchor.constraint(equalTo: to.leadingAnchor), v.trailingAnchor.constraint(equalTo: to.trailingAnchor)]
+    }
     private func arrange(_ w: Bool) {
         wide = w
         for v in outer.arrangedSubviews { outer.removeArrangedSubview(v); v.removeFromSuperview() }
         for v in left.arrangedSubviews { left.removeArrangedSubview(v); v.removeFromSuperview() }
+        for v in chanCol.arrangedSubviews { chanCol.removeArrangedSubview(v); v.removeFromSuperview() }
+        catTable.removeFromSuperview(); chanCol.removeFromSuperview()
         NSLayoutConstraint.deactivate(wideCS); wideCS = []
         if w {
             outer.axis = .horizontal; outer.alignment = .fill; outer.spacing = 0
@@ -535,7 +654,13 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
             wideCS = [left.widthAnchor.constraint(equalToConstant: 250), table.widthAnchor.constraint(equalTo: outer.widthAnchor, multiplier: 0.32)]
         } else {
             outer.axis = .vertical; outer.alignment = .fill; outer.spacing = 0
-            [top, bar, table].forEach { outer.addArrangedSubview($0) }
+            // the categories and a category's channels share one place: one shows at a time
+            chanCol.addArrangedSubview(backBar); chanCol.addArrangedSubview(table)
+            phoneBox.addSubview(catTable); phoneBox.addSubview(chanCol)
+            phoneBox.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
+            phoneBox.setContentCompressionResistancePriority(UILayoutPriority(1), for: .vertical)
+            [top, bar, phoneBox].forEach { outer.addArrangedSubview($0) }
+            wideCS = pin(catTable, phoneBox) + pin(chanCol, phoneBox)
         }
         // the picture never takes more than about half of the height (a short screen, a narrow iPad window)
         wideCS.append(preview.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: w ? 0.5 : 0.42))
@@ -544,7 +669,9 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
                    state.leadingAnchor.constraint(equalTo: table.leadingAnchor), state.trailingAnchor.constraint(equalTo: table.trailingAnchor)]
         NSLayoutConstraint.activate(wideCS)
         view.bringSubviewToFront(state)
-        chips.isHidden = w; catTable.isHidden = !w; spacer.isHidden = !w
+        spacer.isHidden = !w
+        paintMode()
+        catTable.reloadData()
         updateTop()
     }
     private func updateTop() {
@@ -565,8 +692,8 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         guard let c = cur else { return }
         let on = Store.toggleFav(c)
         Toast.show(L.t(on ? "fav_added" : "fav_removed"))
-        updateTop(); table.reloadData()
-        if pickFav { loadList() }
+        updateTop(); refreshRows()
+        if pickFav && (wide == true || inList) { loadList() }
     }
     @objc private func guideTap() {
         guard let c = cur else { return }
@@ -670,15 +797,27 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         updateTop()
     }
 
+
     /* ── categories and channels ── */
     private var pickFav: Bool { pick < cats.count && (cats[pick].id == "~fav" || cats[pick].id == "~rec") }
     private var pickRec: Bool { pick < cats.count && cats[pick].id == "~rec" }
+    /// the category opened first on a wide iPad: the favourites when there are some, else the first real one
+    private func firstPick(_ C: [(id: String, name: String)]) -> Int {
+        Store.favs("live").isEmpty ? (C.firstIndex { !$0.id.hasPrefix("~") } ?? 0) : 0
+    }
+    /// channels in a category: the favourites and the recent ones are counted here, the others once opened
+    private func countOf(_ id: String) -> Int? {
+        if id == "~fav" { return Store.favs("live").count }
+        if id == "~rec" { return Store.recentLive().count }
+        return catCount[id]
+    }
     private func loadCats() {
         state.loading()
         Api.call("/api/cats?type=live") { [weak self] st, j in
             guard let s = self else { return }
             if st != 200 { s.state.failed(Accounts.errorText(j)); return }
             let lock = Store.kidsMode || Store.lockAdult
+            // the favourites always first, then the channels watched last, then the provider's categories
             var C: [(id: String, name: String)] = [("~fav", L.t("fav_ch"))]
             if !Store.recentLive().isEmpty { C.append(("~rec", L.t("recently"))) }
             for c in (j["items"] as? [[String: Any]]) ?? [] {
@@ -687,14 +826,16 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
                 C.append(("\(c["id"] ?? "")", n))
             }
             if !C.contains(where: { !$0.id.hasPrefix("~") }) { C.append(("", L.t("all"))) }   // a list without categories
-            s.setKinds(C, Store.favs("live").isEmpty ? (C.firstIndex { !$0.id.hasPrefix("~") } ?? 0) : 0)
+            s.setKinds(C)
         }
     }
     /// the whole list stays the first kind; the others only when the account has many sections of several kinds
-    private func setKinds(_ all: [(id: String, name: String)], _ first: Int) {
+    /// (each kind keeps the favourites and the recent channels on top)
+    private func setKinds(_ all: [(id: String, name: String)]) {
         let real = all.filter { !$0.id.isEmpty && !$0.id.hasPrefix("~") }
+        let mine = all.filter { $0.id.hasPrefix("~") }
         let g = (Store.kidsMode || real.count < 12) ? [] : Groups.of("live", real)
-        kindLists = [all] + g.map { $0.cats }
+        kindLists = [all] + g.map { mine + $0.cats }
         kinds.names = [L.t("g_all") + "  \(real.count)"] + g.map { L.t("g_" + $0.key) + "  \($0.cats.count)" }
         let firstSign: String? = "square.grid.2x2"
         kinds.icons = [firstSign] + g.map { k -> String? in kindSigns[k.key] }
@@ -702,58 +843,91 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         var k = 0
         if L.lang == "ar", Store.favs("live").isEmpty, let i = g.firstIndex(where: { $0.key == "ar" }) { k = i + 1 }
         kinds.selected = k
-        cats = kindLists[k]; pick = k == 0 ? min(first, max(0, cats.count - 1)) : 0
+        cats = kindLists[k]; pick = min(firstPick(cats), max(0, cats.count - 1))
         showCats()
-        loadList()
+        if wide == true || inList { loadList() } else { state.hide() }
+        if SelfTest.on { NSLog("shoof: TEST live cats=%d", cats.count) }
+    }
+    /// «watched last» appears once a channel was watched after the categories came (on the way back to this tab)
+    private func addRecentRow() {
+        guard !kindLists.isEmpty, !Store.recentLive().isEmpty, !kindLists[0].contains(where: { $0.id == "~rec" }) else { return }
+        let r: (id: String, name: String) = ("~rec", L.t("recently"))
+        for i in kindLists.indices {
+            let at = (kindLists[i].firstIndex { $0.id == "~fav" }).map { $0 + 1 } ?? 0
+            kindLists[i].insert(r, at: at)
+        }
+        let sel = min(max(0, kinds.selected), kindLists.count - 1)
+        let was = pick < cats.count ? cats[pick].id : nil
+        cats = kindLists[sel]
+        pick = was.flatMap { w in cats.firstIndex { $0.id == w } } ?? 0
+        showCats()
     }
     private func showCats() {
-        chips.names = cats.map { $0.name }
-        chips.icons = cats.map { catSign($0.id, $0.name) }
-        chips.selected = pick
+        catIcons = cats.map { catSign($0.id, $0.name) }
         catTable.reloadData()
     }
     private func pickCat(_ k: Int) {
         guard k < cats.count else { return }
-        pick = k; chips.selected = k; catTable.reloadData()
+        pick = k
+        if wide != true {
+            inList = true; opened = cats[k].id
+            paintBack(); paintMode()
+        }
+        catTable.reloadData()
         loadList()
     }
     private func loadList() {
         token += 1; let my = token
-        list = []; total = 0; table.reloadData()
+        list = []; total = 0; loadingMore = false; table.reloadData()
         guard pick < cats.count else { return }
-        if pickFav { list = pickRec ? Store.recentLive().filter { !(Store.kidsMode || Store.lockAdult) || !isAdult($0.n) } : Store.favs("live"); total = list.count; table.reloadData(); if list.isEmpty { state.empty(L.t("fav_ch_none")) } else { state.hide() }; return }
+        if pickFav {
+            list = pickRec ? Store.recentLive().filter { !(Store.kidsMode || Store.lockAdult) || !isAdult($0.n) } : Store.favs("live")
+            total = list.count; table.reloadData()
+            if list.isEmpty { state.empty(L.t("fav_ch_none")) } else { state.hide() }
+            return
+        }
         state.loading()
         page(my)
     }
     private func page(_ my: Int) {
+        guard pick < cats.count else { return }
         loadingMore = true
-        Api.call("/api/items?type=live&cat=\(Api.q(cats[pick].id))&off=\(list.count)&lim=300") { [weak self] st, j in
+        let cid = cats[pick].id
+        Api.call("/api/items?type=live&cat=\(Api.q(cid))&off=\(list.count)&lim=300") { [weak self] st, j in
             guard let s = self, my == s.token else { return }
             s.loadingMore = false
             if st != 200 { if s.list.isEmpty { s.state.failed(Accounts.errorText(j)) }; return }
             s.total = (j["total"] as? NSNumber)?.intValue ?? 0
             let got = items(j, "live")
             s.list += got
+            s.catCount[cid] = max(s.total, s.list.count)
             Img.warmLogos(got)
             s.table.reloadData()
+            if s.inList { s.paintBack() }
             if s.list.isEmpty { s.state.empty() } else { s.state.hide() }
             if SelfTest.on { NSLog("shoof: TEST live cats=%d channels=%d", s.cats.count, s.list.count) }
+        }
+    }
+    /// the lines on screen painted again in place (the playing mark, the heart): no reload of the whole list
+    private func refreshRows() {
+        for ip in table.indexPathsForVisibleRows ?? [] {
+            guard list.indices.contains(ip.row), let cell = table.cellForRow(at: ip) as? LiveCell else { continue }
+            let c = list[ip.row]
+            cell.set(c, playing: preview.playing && preview.ch?.id == c.id)
         }
     }
     func tableView(_ t: UITableView, numberOfRowsInSection s: Int) -> Int { t === catTable ? cats.count : list.count }
     func tableView(_ t: UITableView, cellForRowAt ip: IndexPath) -> UITableViewCell {
         if t === catTable {
-            let c = t.dequeueReusableCell(withIdentifier: "cat", for: ip)
-            let on = ip.row == pick
-            c.selectionStyle = .none
-            c.backgroundColor = on ? Theme.acc.withAlphaComponent(0.18) : .clear
-            c.textLabel?.text = cats[ip.row].name
-            c.textLabel?.font = Theme.font(15, on ? .bold : .medium); c.textLabel?.textColor = on ? Theme.tx : Theme.tx2
-            c.imageView?.image = UIImage(systemName: catSign(cats[ip.row].id, cats[ip.row].name))
-            c.imageView?.tintColor = on ? Theme.acc : Theme.tx3
+            let c = t.dequeueReusableCell(withIdentifier: CatCell.id, for: ip) as! CatCell
+            guard cats.indices.contains(ip.row) else { return c }
+            let x = cats[ip.row], phone = wide != true
+            c.set(x.name, sign: ip.row < catIcons.count ? catIcons[ip.row] : catSign(x.id, x.name), count: countOf(x.id),
+                  on: phone ? x.id == opened : ip.row == pick, chevron: phone)
             return c
         }
         let cell = t.dequeueReusableCell(withIdentifier: LiveCell.id, for: ip) as! LiveCell
+        guard list.indices.contains(ip.row) else { return cell }
         let c = list[ip.row]
         cell.set(c, playing: preview.playing && preview.ch?.id == c.id)
         cell.onHeart = { [weak self, weak cell] in
@@ -779,7 +953,7 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         let c = list[ip.row]
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             var acts: [UIAction] = [UIAction(title: L.t("tv_full"), image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")) { _ in
-                guard let s = self else { return }
+                guard let s = self, s.list.indices.contains(ip.row) else { return }
                 s.preview.handOff()
                 Play.live(s.list, index: ip.row)
             }]
