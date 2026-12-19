@@ -106,7 +106,7 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
     func showRoot() {
         AppDelegate.styleBars()
         if let old = shown { old.willMove(toParent: nil); old.view.removeFromSuperview(); old.removeFromParent() }
-        // no account: the welcome; two or more: «whose screen?» once per launch; otherwise straight in
+        // no account: the welcome; two or more: «whose screen?» only on the very first launch ever (then the last profile opens straight away); otherwise straight in
         let vc: UIViewController = Accounts.list.isEmpty ? Nav(AddAccountVC(first: true))
             : (Accounts.list.count > 1 && !ProfilesVC.picked) ? Nav(ProfilesVC()) : MainTabs()
         if vc is MainTabs { ProfilesVC.picked = true }

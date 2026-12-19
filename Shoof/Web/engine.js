@@ -347,6 +347,20 @@
     if (w || h || tr || ac || ch) o.av = { w: w, h: h, hdr: /smpte2084|arib-std-b67/i.test(tr), ac: ac, ch: ch };
     return o;
   }
+  /* a copy's picture size as the provider measured it (else its name's tag): what a quality menu shows instead of the title */
+  function qualTag(av, n) {
+    var w = (av && Number(av.w)) || 0, h = (av && Number(av.h)) || 0, hdr = av && av.hdr ? ' HDR' : '';
+    if (w >= 3200 || h >= 1800) return '4K' + hdr;
+    if (w >= 1800 || h >= 1000) return '1080p' + hdr;
+    if (w >= 1200 || h >= 700) return '720p' + hdr;
+    if (h >= 300) return (h >= 560 ? '576p' : '480p') + hdr;
+    var N = ' ' + String(n || '').toUpperCase() + ' ';
+    if (/[^A-Z0-9](4K|UHD|2160P?)[^A-Z0-9]/.test(N)) return '4K';
+    if (/[^A-Z0-9](FHD|1080P?|FULL ?HD)[^A-Z0-9]/.test(N)) return '1080p';
+    if (/[^A-Z0-9](HD|720P?)[^A-Z0-9]/.test(N)) return '720p';
+    if (/[^A-Z0-9](SD|480P?|360P?)[^A-Z0-9]/.test(N)) return '480p';
+    return '';
+  }
   function withMeta(o, extra) { for (var k in extra) o[k] = extra[k]; return o; }
   function guideSrc(b) {
     var u = str(b && b.epg).trim();
@@ -626,7 +640,18 @@
       var out = (copyIndex(L, type).get(key) || []).filter(function (x) {
         return String(x.id) !== String(id) && !ADULT_T.test(x.n) && (type !== 'vod' || !y || !Y(x) || Y(x) === y) && (type !== 'live' || !(cc(mp) && cc(pre(x.n)) && pre(x.n) !== mp));
       }).sort(function (p1, p2) { return (type === 'live' ? (pre(p2.n) === mp) - (pre(p1.n) === mp) : 0) || langRank(p1.n, lang) - langRank(p2.n, lang) || mp4(p2) - mp4(p1); });
-      return { items: out.slice(0, 5).map(function (x) { return pub(x, type); }) };
+      var items = out.slice(0, 5).map(function (x) { return pub(x, type); });
+      /* each film copy says its quality (the provider's measured size: one cached info call each, at most 4 s) */
+      if (type === 'vod' && kind === 'xtream' && items.length) {
+        var info = function (vid) { return memoize('V' + vid, 10 * 60 * 1000, function () { return getJson(api('get_vod_info', { vod_id: vid })); }); };
+        var avOf = function (d) { var i = d && d.info && typeof d.info === 'object' && !Array.isArray(d.info) ? d.info : {}; return detailMeta(i, null).av; };
+        var wait = function (ms, v) { return new Promise(function (r) { setTimeout(function () { r(v); }, ms); }); };
+        await Promise.race([Promise.all(items.map(function (x) { return info(x.id).then(function (d) { x.q = qualTag(avOf(d), x.n); }, function () { x.q = qualTag(null, x.n); }); })), wait(4000)]);
+        items.forEach(function (x) { if (x.q == null) x.q = qualTag(null, x.n); });
+        var mine = await Promise.race([info(id).then(function (d) { return qualTag(avOf(d), me.n); }, function () { return ''; }), wait(1500, '')]);
+        return { items: items, q: mine || qualTag(null, me.n) };
+      }
+      return { items: items };
     }
     /* Easy Doctor: what works on this account and what the provider refuses — one connection at a time */
     async function probe(url, ms, measure) {

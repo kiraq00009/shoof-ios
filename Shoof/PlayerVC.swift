@@ -36,6 +36,10 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private let thumb = UIImageView()
     private let badges = UIStackView()
     private var qualityShown = false
+    /* a film's other copies on the account (quality / language), asked once after it starts; each is named by its quality */
+    private var copies: [(it: Item, q: String)] = []
+    private var copiesQ = ""                   // the quality of the copy on screen, as the provider measured it
+    private var copiesAsked = false
     private var nos: [Int] = []               // live: channel numbers (the number pad)
     private var lastK = -1, chnoReq = 0, chnoN = 0
     private var subURL: URL?, subName = "", subShift: Double = 0   // a subtitle file from this phone
@@ -339,8 +343,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let y = "\(o["year"] ?? "")"
         if !y.isEmpty && y != "<null>" && y != "0" { badges.addArrangedSubview(badge(y)) }
         if qualityShown {
-            let w = max(player.videoSize.width, player.videoSize.height)      // by the width: a wide film is shorter than 1080 lines
-            let q = w >= 3800 ? "4K" : w >= 1900 ? "1080p" : w >= 1260 ? "720p" : w > 0 ? "SD" : ""
+            let q = decodedQ
             if !q.isEmpty { badges.addArrangedSubview(badge(q)) }
         }
         badges.isHidden = badges.arrangedSubviews.isEmpty
@@ -456,6 +459,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
                 host?.js("window.__shoofWorked&&window.__shoofWorked(" + WebVC.jsString(u) + ")")
             }
             Party.shared.playerReady(self)
+            loadCopies()
         }
         // where the film really is (a rebuild or a retry starts here)
         if !live && worked && t > 0 && st != .error && st != .ended && st != .stopped { lastGood = Double(t) / 1000 }
@@ -809,6 +813,65 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let n = (player.videoTrackNames as? [Any]) ?? [], i = (player.videoTrackIndexes as? [Any]) ?? []
         return zip(n, i).compactMap { a, b in (b as? NSNumber).map { ("\(a)", $0.int32Value) } }.filter { $0.1 >= 0 }
     }
+    /// the picture's size as decoded, by the width (a wide film is shorter than 1080 lines)
+    private var decodedQ: String {
+        let w = max(player.videoSize.width, player.videoSize.height)
+        return w >= 3800 ? "4K" : w >= 1900 ? "1080p" : w >= 1260 ? "720p" : w > 0 ? "SD" : ""
+    }
+    /// a copy's quality from its name's own tag (the provider's naming), else nothing
+    private static func qualityOf(_ name: String) -> String {
+        let n = " " + name.uppercased() + " "
+        let tags: [(String, String)] = [("(4K|UHD|2160P?)", "4K"), ("(FHD|1080P?|FULL ?HD)", "1080p"), ("(HD|720P?)", "720p"), ("(SD|480P?|360P?)", "480p")]
+        for t in tags where n.range(of: "[^A-Z0-9]" + t.0 + "[^A-Z0-9]", options: .regularExpression) != nil { return t.1 }
+        return ""
+    }
+    private func loadCopies() {
+        guard !copiesAsked, !live, mv == nil, (o["type"] as? String) == "vod", (o["local"] as? Bool) != true, Api.kind != "m3u" else { return }
+        let id = "\(o["id"] ?? "")"
+        guard !id.isEmpty else { return }
+        copiesAsked = true
+        Api.call("/api/alts?type=vod&id=" + Api.q(id) + "&lang=" + L.lang) { [weak self] st, j in
+            guard let s = self, st == 200 else { return }
+            let raw = (j["items"] as? [[String: Any]]) ?? []
+            var found: [(it: Item, q: String)] = []
+            for d in raw {
+                guard let it = Item(d, type: "vod"), it.id != id else { continue }
+                found.append((it: it, q: (d["q"] as? String) ?? ""))
+            }
+            s.copies = found
+            s.copiesQ = (j["q"] as? String) ?? ""
+        }
+    }
+    /// the copy on screen: the provider's measure, else the decoded size, else its name's tag
+    private var currentQ: String {
+        if !copiesQ.isEmpty { return copiesQ }
+        if !decodedQ.isEmpty { return decodedQ }
+        return PlayerVC.qualityOf(o["title"] as? String ?? "")
+    }
+    private func copiesMenu() {
+        let cur = currentQ
+        var rows: [(String, Bool, () -> Void)] = [(cur.isEmpty ? L.t("q_this") : cur + "  ·  " + L.t("q_this"), true, {})]
+        var n = 1
+        for c in copies {
+            let q = !c.q.isEmpty ? c.q : PlayerVC.qualityOf(c.it.n)
+            var label = q
+            if q.isEmpty { n += 1; label = L.t("q_copy", ["n": "\(n)"]) }
+            if !c.it.x.isEmpty { label += "  ·  " + c.it.x.uppercased() }
+            let pick = c.it
+            rows.append((label, false, { [weak self] in self?.switchCopy(pick) }))
+        }
+        sheet(tr("الجودة", "Quality"), rows)
+    }
+    /// another copy of the same film, from the same second
+    private func switchCopy(_ it: Item) {
+        let at = resumeAt()
+        var c = it
+        if c.i.isEmpty { c.i = o["poster"] as? String ?? "" }
+        if c.r == 0 { c.r = (o["r"] as? NSNumber)?.doubleValue ?? 0 }
+        if c.y.isEmpty { c.y = o["sub"] as? String ?? "" }
+        let next = c
+        close(then: { Play.movie(next, from: at) })
+    }
     private func qualityMenu() {
         sheet(tr("الجودة", "Quality"), videoTracks.map { (z: (String, Int32)) -> (String, Bool, () -> Void) in
             (z.0, z.1 == player.currentVideoTrackIndex, { [weak self] in self?.player.currentVideoTrackIndex = z.1; self?.osd(z.0) })
@@ -816,7 +879,11 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     }
     @objc private func settingsTap() {
         var items: [(String, Bool, () -> Void)] = []
-        if videoTracks.count > 1 { items.append((tr("الجودة", "Quality"), false, { [weak self] in self?.qualityMenu() })) }
+        if !copies.isEmpty {
+            let cur = currentQ
+            items.append((tr("الجودة", "Quality") + (cur.isEmpty ? "" : ": " + cur), false, { [weak self] in self?.copiesMenu() }))
+        }
+        if videoTracks.count > 1 { items.append((copies.isEmpty ? tr("الجودة", "Quality") : tr("مسار الفيديو", "Video track"), false, { [weak self] in self?.qualityMenu() })) }
         items.append((tr("الترجمة", "Subtitles"), false, { [weak self] in guard let s = self else { return }; s.trackSheet(audio: false, subs: true, from: s.setB) }))
         items.append((tr("الصوت (المسار)", "Audio track"), false, { [weak self] in guard let s = self else { return }; s.trackSheet(audio: true, subs: false, from: s.setB) }))
         if !live { items.append((tr("السرعة", "Speed") + ": " + speedName(rate), false, { [weak self] in self?.speedMenu() })) }

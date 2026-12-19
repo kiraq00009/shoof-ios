@@ -60,7 +60,7 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         super.viewDidLoad()
         view.backgroundColor = Theme.bg
         navigationItem.title = Accounts.current.map { Accounts.name($0) } ?? L.t("home")
-        navigationItem.rightBarButtonItem = searchButton(self)
+        setBar()
         // «my downloads»: always one tap away on the first screen, the way in without internet
         let dl = UIBarButtonItem(image: UIImage(systemName: "arrow.down.circle"), primaryAction: UIAction { [weak self] _ in self?.navigationController?.pushViewController(DlVC(), animated: true) })
         dl.accessibilityLabel = L.t("off_t")
@@ -82,7 +82,15 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
     }
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        setBar()    // the profile may have a new name or picture
         if !emptyWrap.isHidden { reload() } else { rebuild() }     // after a refresh in settings the list may be back
+    }
+    /// search, and the round picture of the profile in use (opens «whose screen?»)
+    private func setBar() {
+        navigationItem.title = Accounts.current.map { Accounts.name($0) } ?? L.t("home")
+        var bar: [UIBarButtonItem] = [searchButton(self)]
+        if let chip = profileChip(self) { bar.append(chip) }
+        navigationItem.rightBarButtonItems = bar
     }
 
     @objc func reload() {
@@ -503,7 +511,7 @@ final class SearchVC: UIViewController, UISearchBarDelegate, UITableViewDataSour
         c.detailTextLabel?.textColor = Theme.tx3
         c.imageView?.image = Ph.poster(it.n, size: CGSize(width: 40, height: it.type == "live" ? 40 : 60))
         c.imageView?.contentMode = .scaleAspectFill; c.imageView?.clipsToBounds = true; c.imageView?.layer.cornerRadius = 6
-        if let iv = c.imageView { Img.shared.load(it.i, into: iv, placeholder: iv.image) }
+        if let iv = c.imageView { Img.shared.load(Img.logoKey(it), into: iv, placeholder: iv.image) }
         return c
     }
     func tableView(_ t: UITableView, didSelectRowAt ip: IndexPath) {

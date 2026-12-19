@@ -253,9 +253,28 @@ final class Img {
         return URLSession(configuration: c)
     }()
     init() { cache.countLimit = 400 }
+    private var misses = Set<String>()      // library names our server knows no picture for: not asked again this session
+    private static var warmed = Set<String>()
+    /// a live channel the provider sends without a logo: our server's logo library, by the channel's name
+    static func logoKey(_ it: Item) -> String { it.type == "live" && it.i.isEmpty && !it.n.isEmpty ? "~rl/" + it.n : it.i }
+    /// an actor's photo from our server's library, by the name
+    static func personKey(_ name: String) -> String { "~pp/" + name }
+    /// the names of logo-less channels go to our server once per session, which then fetches those logos ahead
+    static func warmLogos(_ items: [Item]) {
+        var fresh: [String] = []
+        for it in items where it.type == "live" && it.i.isEmpty && !it.n.isEmpty && !warmed.contains(it.n) && fresh.count < 1500 {
+            warmed.insert(it.n); fresh.append(it.n)
+        }
+        guard !fresh.isEmpty, let u = SchemeHandler.libraryRoot("rl"), let body = try? JSONSerialization.data(withJSONObject: ["n": fresh]) else { return }
+        var req = URLRequest(url: u); req.httpMethod = "POST"; req.httpBody = body
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
     /// `wide`: a backdrop across the screen; everything else is a card
     static func url(_ s: String, wide: Bool = false) -> URL? {
         guard !s.isEmpty else { return nil }
+        if s.hasPrefix("~rl/") { return SchemeHandler.library("rl", String(s.dropFirst(4)), width: 360) }
+        if s.hasPrefix("~pp/") { return SchemeHandler.library("pp", String(s.dropFirst(4)), width: 360) }
         var raw = s
         if s.hasPrefix("/img/"), let d = SchemeHandler.unb64u(String(s.dropFirst(5))) { raw = d }
         guard let u = URL(string: raw), u.scheme == "http" || u.scheme == "https" else { return nil }
@@ -266,9 +285,16 @@ final class Img {
         v.accessibilityIdentifier = s
         if let im = cache.object(forKey: key) { v.image = im; return }
         v.image = placeholder
+        if misses.contains(s) { return }
         guard let u = Img.url(s, wide: wide) else { return }
+        let lib = s.hasPrefix("~")
         var req = URLRequest(url: u); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        session.dataTask(with: req) { [weak self, weak v] d, _, _ in
+        session.dataTask(with: req) { [weak self, weak v] d, r, _ in
+            let code = (r as? HTTPURLResponse)?.statusCode ?? 0
+            if lib && code != 200 {     // the library knows none: the placeholder stays (a 404 is remembered for the session)
+                if code == 404 { DispatchQueue.main.async { _ = self?.misses.insert(s) } }
+                return
+            }
             guard let d = d, let im = UIImage(data: d) else { return }
             let small = wide ? im : Img.shrink(im)
             self?.cache.setObject(small, forKey: key)

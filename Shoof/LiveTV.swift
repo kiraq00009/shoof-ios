@@ -398,7 +398,7 @@ final class LiveCell: UITableViewCell {
         no.text = c.no > 0 ? "\(c.no)" : ""; no.isHidden = c.no <= 0
         arch.isHidden = c.ar == 0
         live.isHidden = !playing
-        Img.shared.load(c.i, into: logo, placeholder: Ph.logo)
+        Img.shared.load(Img.logoKey(c), into: logo, placeholder: Ph.logo)
         let on = Store.isFav(c)
         heart.setImage(UIImage(systemName: on ? "heart.fill" : "heart"), for: .normal)
         heart.tintColor = on ? Theme.acc : Theme.tx3
@@ -554,7 +554,7 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         cardRow.isHidden = !has || cards.allSatisfy { $0.isHidden }
         if let c = cur {
             infoName.text = c.n
-            Img.shared.load(c.i, into: infoLogo, placeholder: Ph.logo)
+            Img.shared.load(Img.logoKey(c), into: infoLogo, placeholder: Ph.logo)
             let on = Store.isFav(c)
             favB.setImage(UIImage(systemName: on ? "heart.fill" : "heart"), for: .normal)
             favB.tintColor = on ? Theme.acc : Theme.tx2
@@ -732,7 +732,9 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
             s.loadingMore = false
             if st != 200 { if s.list.isEmpty { s.state.failed(Accounts.errorText(j)) }; return }
             s.total = (j["total"] as? NSNumber)?.intValue ?? 0
-            s.list += items(j, "live")
+            let got = items(j, "live")
+            s.list += got
+            Img.warmLogos(got)
             s.table.reloadData()
             if s.list.isEmpty { s.state.empty() } else { s.state.hide() }
             if SelfTest.on { NSLog("shoof: TEST live cats=%d channels=%d", s.cats.count, s.list.count) }

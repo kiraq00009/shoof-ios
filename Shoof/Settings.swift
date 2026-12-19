@@ -604,64 +604,6 @@ final class LanguageVC: UITableViewController {
 }
 
 
-/* ═══════════ «whose screen?»: each account is a profile, picked once per launch ═══════════ */
-final class ProfilesVC: UIViewController {
-    static var picked = false
-    private static let tints: [UIColor] = [Theme.acc, UIColor(red: 0.89, green: 0.16, blue: 0.2, alpha: 1), UIColor(red: 0.22, green: 0.6, blue: 0.95, alpha: 1),
-                                           UIColor(red: 0.3, green: 0.75, blue: 0.45, alpha: 1), UIColor(red: 0.62, green: 0.4, blue: 0.95, alpha: 1), UIColor(red: 0.95, green: 0.75, blue: 0.2, alpha: 1)]
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = Theme.bg
-        let logo = UIImageView(image: UIImage(named: "Logo")); logo.layer.cornerRadius = 14; logo.clipsToBounds = true
-        logo.widthAnchor.constraint(equalToConstant: 56).isActive = true; logo.heightAnchor.constraint(equalToConstant: 56).isActive = true
-        let t = UILabel(); t.text = L.t("pf_title"); t.font = Theme.font(28, .heavy); t.textColor = Theme.tx; t.textAlignment = .center
-        let s = UILabel(); s.text = L.t("pf_sub"); s.font = Theme.font(14); s.textColor = Theme.tx2; s.textAlignment = .center; s.numberOfLines = 0
-        let grid = UIStackView(); grid.axis = .vertical; grid.spacing = 18
-        var row: UIStackView?
-        let tiles = Accounts.list.enumerated().map { i, p in tile(Accounts.name(p), String(Accounts.name(p).prefix(1)).uppercased(), ProfilesVC.tints[i % ProfilesVC.tints.count], cur: (p["id"] as? String) == Store.cur) { [weak self] in self?.pick(p) } }
-            + [tile(L.t("pf_add"), "+", Theme.s2, cur: false) { [weak self] in self?.present(Nav(AddAccountVC(first: false)), animated: true) }]
-        for (i, v) in tiles.enumerated() {
-            if i % 2 == 0 { row = UIStackView(); row!.spacing = 18; row!.distribution = .fillEqually; grid.addArrangedSubview(row!) }
-            row!.addArrangedSubview(v)
-        }
-        if tiles.count % 2 == 1 { row?.addArrangedSubview(UIView()) }
-        let col = UIStackView(arrangedSubviews: [logo, t, s, grid]); col.axis = .vertical; col.alignment = .center; col.spacing = 10
-        col.setCustomSpacing(16, after: logo); col.setCustomSpacing(30, after: s)
-        grid.widthAnchor.constraint(equalToConstant: 300).isActive = true
-        s.widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
-        let sc = UIScrollView(); sc.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(sc)
-        col.translatesAutoresizingMaskIntoConstraints = false; sc.addSubview(col)
-        NSLayoutConstraint.activate([sc.topAnchor.constraint(equalTo: view.topAnchor), sc.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-                                     sc.leadingAnchor.constraint(equalTo: view.leadingAnchor), sc.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                                     col.centerXAnchor.constraint(equalTo: sc.frameLayoutGuide.centerXAnchor),
-                                     col.topAnchor.constraint(greaterThanOrEqualTo: sc.contentLayoutGuide.topAnchor, constant: 40),
-                                     col.bottomAnchor.constraint(lessThanOrEqualTo: sc.contentLayoutGuide.bottomAnchor, constant: -40),
-                                     col.centerYAnchor.constraint(equalTo: sc.frameLayoutGuide.centerYAnchor).withPriority(.defaultLow)])
-        navigationController?.setNavigationBarHidden(true, animated: false)
-    }
-    override func viewWillAppear(_ a: Bool) { super.viewWillAppear(a); navigationController?.setNavigationBarHidden(true, animated: false) }
-    private func tile(_ name: String, _ ch: String, _ c: UIColor, cur: Bool, _ act: @escaping () -> Void) -> UIView {
-        let b = UIButton(type: .custom)
-        b.backgroundColor = c.withAlphaComponent(ch == "+" ? 1 : 0.2); b.layer.cornerRadius = 22
-        b.layer.borderWidth = cur ? 2.5 : 1; b.layer.borderColor = (cur ? c : UIColor(white: 1, alpha: 0.1)).cgColor
-        b.setTitle(ch, for: .normal); b.titleLabel?.font = Theme.font(44, .heavy); b.setTitleColor(ch == "+" ? Theme.tx2 : c, for: .normal)
-        b.heightAnchor.constraint(equalTo: b.widthAnchor).isActive = true
-        b.addAction(UIAction { _ in UIImpactFeedbackGenerator(style: .light).impactOccurred(); act() }, for: .touchUpInside)
-        let l = UILabel(); l.text = name; l.font = Theme.font(15, .semibold); l.textColor = Theme.tx; l.textAlignment = .center; l.numberOfLines = 2
-        let v = UIStackView(arrangedSubviews: [b, l]); v.axis = .vertical; v.spacing = 10
-        return v
-    }
-    private func pick(_ p: [String: Any]) {
-        ProfilesVC.picked = true
-        let id = p["id"] as? String
-        if id != Store.cur { Store.cur = id; Api.sid = nil; Api.account = [:] }
-        if Api.sid != nil { Api.host?.showRoot(); return }
-        Toast.show(L.t("connecting"))
-        Api.ensureLogin(p) { ok, j in
-            if ok { Api.host?.showRoot() } else { ProfilesVC.picked = false; Toast.show(Accounts.errorText(j)) }
-        }
-    }
-}
 /// the playlist's own programme guide (XMLTV), kept as the website keeps it: `epg` (a web address) + `epgOff` (hours, −12…12)
 enum Guide {
     /// nil = not a web address; ("", 0) = no guide

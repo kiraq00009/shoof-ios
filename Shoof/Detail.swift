@@ -300,7 +300,7 @@ private func factsView(_ story: String, _ facts: [(String, String)]) -> UIView? 
     return col
 }
 
-/// the cast: a round tile each, the first letter on its own colour (names only: no photos are fetched from anywhere)
+/// the cast: a round tile each, the initials on their own colour; the actor's photo from our server's library covers them when it knows one
 private func castLine(_ s: String) -> UIView? {
     let names = Array(s.components(separatedBy: CharacterSet(charactersIn: ",،")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(12))
     if names.isEmpty { return nil }
@@ -315,6 +315,11 @@ private func castLine(_ s: String) -> UIView? {
         circle.textColor = UIColor(hue: h, saturation: 0.29, brightness: 0.93, alpha: 1)
         circle.backgroundColor = UIColor(hue: h, saturation: 0.44, brightness: 0.28, alpha: 1)
         circle.layer.cornerRadius = d / 2; circle.clipsToBounds = true; circle.layer.borderWidth = 1; circle.layer.borderColor = Theme.line.cgColor
+        let photo = UIImageView(); photo.contentMode = .scaleAspectFill; photo.clipsToBounds = true
+        photo.translatesAutoresizingMaskIntoConstraints = false; circle.addSubview(photo)
+        NSLayoutConstraint.activate([photo.topAnchor.constraint(equalTo: circle.topAnchor), photo.bottomAnchor.constraint(equalTo: circle.bottomAnchor),
+                                     photo.leadingAnchor.constraint(equalTo: circle.leadingAnchor), photo.trailingAnchor.constraint(equalTo: circle.trailingAnchor)])
+        Img.shared.load(Img.personKey(n), into: photo, placeholder: nil)
         let nm = UILabel(); nm.text = n; nm.font = Theme.font(12, .bold); nm.textColor = Theme.tx; nm.numberOfLines = 2; nm.textAlignment = .center
         let cell = UIStackView(arrangedSubviews: [circle, nm]); cell.axis = .vertical; cell.alignment = .center; cell.spacing = 8
         NSLayoutConstraint.activate([

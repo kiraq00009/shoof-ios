@@ -181,6 +181,19 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler, URLSessionDataDelegate 
         let b = Data(u.absoluteString.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         return URL(string: relayBase.replacingOccurrences(of: "/r/", with: "/ri/") + b + "?w=\(width)") ?? relayed(u)
     }
+    static func b64u(_ s: String) -> String {
+        Data(s.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+    /// our server's own picture libraries, looked up by a name: "rl" a channel's logo, "pp" an actor's photo (404 when none is known)
+    static func library(_ kind: String, _ name: String, width: Int) -> URL? {
+        URL(string: relayBase.replacingOccurrences(of: "/r/", with: "/" + kind + "/") + b64u(name) + "?w=\(width)")
+    }
+    /// the same library's own address (POST: names to look up ahead)
+    static func libraryRoot(_ kind: String) -> URL? {
+        var s = relayBase.replacingOccurrences(of: "/r/", with: "/" + kind + "/")
+        if s.hasSuffix("/") { s.removeLast() }
+        return URL(string: s)
+    }
     static func unb64u(_ s: String) -> String? {
         var b = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         while b.count % 4 != 0 { b += "=" }
