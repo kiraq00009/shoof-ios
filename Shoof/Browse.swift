@@ -220,8 +220,14 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         if !dls.isEmpty { R.append(Row(kind: .posters, title: "⬇ " + L.t("off_t"), items: dls, more: { [weak self] in self?.navigationController?.pushViewController(DlVC(), animated: true) })) }
         if !vod.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_movies"), items: vod, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(2) })) }
         if !ser.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_series"), items: ser, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(3) })) }
-        let ns = R.map { r in r.title + "|" + r.items.map { $0.key }.joined(separator: ",") + "|" + r.prog.map { p in p.map { String(Int($0 * 100)) } ?? "-" }.joined(separator: ",")
-            + "|" + r.sub.map { $0 ?? "" }.joined(separator: ",") }.joined(separator: "\n")
+        var parts: [String] = []
+        for r in R {
+            let ids: String = r.items.map { $0.key }.joined(separator: ",")
+            let pr: String = r.prog.map { (p: Double?) -> String in p.map { String(Int($0 * 100)) } ?? "-" }.joined(separator: ",")
+            let sb: String = r.sub.map { (x: String?) -> String in x ?? "" }.joined(separator: ",")
+            parts.append([r.title, ids, pr, sb].joined(separator: "|"))
+        }
+        let ns = parts.joined(separator: "\n")
         let same = ns == sig && !rows.isEmpty
         sig = ns
         rows = R
