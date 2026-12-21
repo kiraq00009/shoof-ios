@@ -14,8 +14,11 @@ enum VLCOff {
     static func stop(_ p: VLCMediaPlayer, then: (() -> Void)? = nil) {
         if p.media == nil { if let f = then { after(f) }; return }
         p.delegate = nil
+        p.pause()                 // the sound and picture stop at once; the slow part (closing the stream) goes on aside
+        let t0 = Date()
         q.async {
             p.stop()
+            NSLog("shoof: player stopped aside in %.1fs", Date().timeIntervalSince(t0))
             DispatchQueue.main.async { _ = p; then?() }      // the old player is let go on the main thread
         }
     }
@@ -1431,20 +1434,29 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         UIApplication.shared.isIdleTimerDisabled = false
         AppDelegate.allowLandscape = false
         let h = host
-        let finish = {
-            self.dismiss(animated: true) {
-                h?.setNeedsUpdateOfSupportedInterfaceOrientationsIfAvailable(); PlayerVC.rotateBack(h)
-                h?.view.setNeedsLayout(); h?.view.layoutIfNeeded()
-                if let f = then { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { f() } }
-            }
+        var done = false
+        let after = {
+            if done { return }; done = true
+            h?.setNeedsUpdateOfSupportedInterfaceOrientationsIfAvailable(); PlayerVC.rotateBack(h)
+            h?.view.setNeedsLayout(); h?.view.layoutIfNeeded()
+            if let f = then { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { f() } }
+        }
+        // a dismissal asked for while the screen is still turning is dropped by the system: asked again until it went
+        func finish(_ n: Int) {
+            guard presentingViewController != nil else { after(); return }
+            if n > 0 { NSLog("shoof: player close retried (%d)", n) }
+            dismiss(animated: n == 0, completion: after)
+            if n < 4 { DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { finish(n + 1) } }
         }
         // closed while sideways on a phone: the player turns upright first, then goes. Gone first, the upright-only
         // screens under it were drawn sideways for a moment (the page shifted, or half of it stayed black)
+        func whenUpright(_ n: Int) {
+            let b = view.bounds, turning = transitionCoordinator != nil
+            if (b.height >= b.width && !turning) || n >= 30 { finish(0) }
+            else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { whenUpright(n + 1) } }
+        }
         let sideways = UIDevice.current.userInterfaceIdiom == .phone && (view.window?.windowScene?.interfaceOrientation.isLandscape ?? false)
-        if sideways {
-            PlayerVC.rotateBack(self)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { finish() }
-        } else { finish() }
+        if sideways { PlayerVC.rotateBack(self); whenUpright(0) } else { finish(0) }
     }
 
     /* ── orientation ── */

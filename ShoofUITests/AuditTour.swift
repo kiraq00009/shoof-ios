@@ -25,6 +25,15 @@ final class AuditTour: XCTestCase {
         guard b.waitForExistence(timeout: 5) else { note("tab \(i) missing"); return false }
         b.tap(); sleep(3); return true
     }
+    /// the player's buttons come and go with a tap: tapped until its close button shows, then closed
+    private func closePlayer(_ what: String) {
+        let close = app.buttons["player.close"].firstMatch
+        for _ in 0..<4 {
+            if close.waitForExistence(timeout: 2) { close.tap(); note("\(what): closed"); return }
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); sleep(1)
+        }
+        note("\(what): close not reachable")
+    }
     private func back() {
         let b = app.navigationBars.buttons.element(boundBy: 0)
         if b.exists && b.isHittable { b.tap() } else { note("no back button") }
@@ -69,8 +78,7 @@ final class AuditTour: XCTestCase {
                     play.tap(); sleep(12); shot("film-player")
                     turn(.landscapeLeft); sleep(3); shot("film-player-wide")
                     app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.62)).tap(); sleep(1); shot("film-player-buttons")
-                    let close = app.buttons["player.close"]
-                    if close.exists && close.isHittable { close.tap() } else { note("film: close not reachable") }
+                    closePlayer("film")
                     sleep(4); shot("after-film-player"); turn(.portrait); shot("after-film-player-upright")
                 } else { note("film: no play button") }
                 back()
@@ -103,8 +111,7 @@ final class AuditTour: XCTestCase {
                         full.tap(); sleep(10); shot("live-player")
                         turn(.landscapeLeft); sleep(3); shot("live-player-wide")
                         app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.62)).tap(); sleep(1)
-                        let close = app.buttons["player.close"]
-                        if close.exists && close.isHittable { close.tap() } else { note("live: close not reachable") }
+                        closePlayer("live")
                         sleep(4); shot("after-live-player")      // the phone still sideways: the list must not stay half-drawn
                         turn(.portrait); sleep(2); shot("after-live-player-upright")
                     } else { note("live: no big-picture button") }
