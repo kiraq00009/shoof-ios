@@ -1,4 +1,5 @@
 import UIKit
+import CryptoKit
 import Security
 import ImageIO
 
@@ -331,8 +332,21 @@ enum Api {
     static var relogin: (() -> Void)?
 
     /// GET/POST an /api/ path; the session rides in the query. One automatic re-login when the engine forgot us.
-    static func call(_ path: String, method: String = "GET", body: [String: Any]? = nil, retry: Bool = true, _ cb: @escaping (Int, [String: Any]) -> Void) {
+    static func call(_ path: String, method: String = "GET", body: [String: Any]? = nil, retry: Bool = true, fresh: Bool = false, _ cb: @escaping (Int, [String: Any]) -> Void) {
         guard let h = host else { cb(0, [:]); return }
+        // the engine page is still starting (a cold start takes seconds): the lists show from the last answer saved
+        // on this phone at once, and the fresh answer is fetched and saved for the next time
+        let keep = Snap.wanted(path, method, body)
+        if keep, !fresh, !h.isReady, let f = Snap.file(path), FileManager.default.fileExists(atPath: f.path) {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let j = (try? Data(contentsOf: f)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+                DispatchQueue.main.async {
+                    if let j = j { cb(200, j); call(path, method: method, body: body, retry: retry, fresh: true) { _, _ in } }
+                    else { call(path, method: method, body: body, retry: retry, fresh: true, cb) }
+                }
+            }
+            return
+        }
         let isLogin = path == "/api/login" || path == "/api/merge"
         // not logged in yet: one login for all the screens asking at the same time
         if sid == nil, !isLogin, let pl = Accounts.current {
@@ -343,6 +357,7 @@ enum Api {
         if let s = sid, path != "/api/login", path != "/api/merge" { p += (p.contains("?") ? "&" : "?") + "__sid=" + (s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s) }
         let b = body.flatMap { try? JSONSerialization.data(withJSONObject: $0) }.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         h.engine(p, method, b) { st, text in
+            if keep && st == 200 { Snap.put(path, text) }
             let done: ([String: Any]) -> Void = { j in
                 if st == 401, (j["error"] as? String) == "no_session", retry, let pl = Accounts.current {
                     sid = nil
@@ -368,6 +383,30 @@ enum Api {
         }
     }
     static func q(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s }
+}
+
+/// the last answer of each list (categories, rows, a show's page) per account, kept in the app's caches
+enum Snap {
+    private static let lists: Set<String> = ["/api/cats", "/api/items", "/api/hero", "/api/series", "/api/vod"]
+    private static let q = DispatchQueue(label: "shoof.snap", qos: .utility)
+    static func wanted(_ path: String, _ method: String, _ body: [String: Any]?) -> Bool {
+        method == "GET" && body == nil && lists.contains(String(path.split(separator: "?").first ?? ""))
+    }
+    static func file(_ path: String) -> URL? {
+        guard let a = Accounts.current, let d = try? JSONSerialization.data(withJSONObject: a, options: [.sortedKeys]),
+              let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("snap") else { return nil }
+        let key = SHA256.hash(data: d + Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent(String(key.prefix(32)) + ".json")
+    }
+    static func put(_ path: String, _ text: String) {
+        guard let f = file(path) else { return }
+        q.async {
+            let d = Data(text.utf8)
+            guard d.count > 2, d.count < 8_000_000 else { return }
+            try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? d.write(to: f, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
 }
 
 /* ═══════════ accounts: the list, the current one, logging in ═══════════ */

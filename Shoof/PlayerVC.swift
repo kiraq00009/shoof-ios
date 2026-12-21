@@ -5,6 +5,24 @@ import MediaPlayer
 import AVFoundation
 import Network
 
+/// VLC's stop (and a new media on a playing player) waits for its reading threads, and its video view hands
+/// work to the main thread while it closes: done on the main thread the screen froze 25–35 s. So a player that
+/// played is retired here, stopped on a side queue; `then` runs on the main thread once the old stream is closed
+/// (one line: the next stream opens only after the last one let go).
+enum VLCOff {
+    private static let q = DispatchQueue(label: "shoof.vlc.off", qos: .userInitiated)
+    static func stop(_ p: VLCMediaPlayer, then: (() -> Void)? = nil) {
+        if p.media == nil { if let f = then { after(f) }; return }
+        p.delegate = nil
+        q.async {
+            p.stop()
+            DispatchQueue.main.async { _ = p; then?() }      // the old player is let go on the main thread
+        }
+    }
+    /// runs on the main thread after every stop already asked for has finished (a new stream never overlaps an old one)
+    static func after(_ f: @escaping () -> Void) { q.async { DispatchQueue.main.async(execute: f) } }
+}
+
 /*
  * Shoof's player on iPhone (VLC: plays HLS, TS, MKV, MP4, AVI …).
  *  • every item comes with all its addresses: a refused one moves to the next
@@ -20,7 +38,8 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private var partyMute = false              // a channel the room asked for is still being resolved
     private let o: [String: Any]
     private weak var host: WebVC?
-    private let player = VLCMediaPlayer()
+    private var player = VLCMediaPlayer()
+    private var startReq = 0, gone = false
     private let video = UIView()
     private let overlay = UIView()
     private let titleL = UILabel(), subL = UILabel(), msgL = UILabel(), curL = UILabel(), durL = UILabel()
@@ -59,7 +78,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private var ids: [String] = []             // live: channel ids (multi-view asks the page for other accounts' copies)
     private var lineMax: Int { ((o["account"] as? [String: Any])?["max"] as? Int) ?? 0 }
     /* multi-view */
-    private final class Slot { let view = UIView(); let p = VLCMediaPlayer(); let label = UILabel(); var ch = -1; var acct = ""; var urls: [String] = []; var u = 0; var req = 0 }
+    private final class Slot { let view = UIView(); var p = VLCMediaPlayer(); let label = UILabel(); var ch = -1; var acct = ""; var urls: [String] = []; var u = 0; var req = 0 }
     private var mv: [Slot]? = nil
     private var mvFocus = 0
     private let mvBox = UIView()
@@ -392,6 +411,13 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
 
     /* ── playback ── */
     /// `quiet`: an automatic retry while the error stays on screen (the message and its Retry button are left as they are)
+    /// the playing VLC is closed on a side queue and a fresh one takes the screen (see VLCOff)
+    private func swapPlayer(then: (() -> Void)? = nil) {
+        let old = player
+        startReq += then == nil ? 1 : 0
+        player = VLCMediaPlayer(); player.drawable = video
+        VLCOff.stop(old, then: then)
+    }
     private func start(at seconds: Double, quiet: Bool = false) {
         guard urls.indices.contains(k), urls[k].indices.contains(alt) else { return fail() }
         guard let u = URL(string: urls[k][alt]) else { return fail() }
@@ -406,9 +432,14 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         if seconds > 5 { m.addOption(":start-time=\(Int(seconds))") }
         m.addOption(":freetype-rel-fontsize=" + cueSize())
         if let su = subURL { m.addOption(":sub-file=" + su.path); if subShift != 0 { m.addOption(":sub-delay=\(Int((subShift * 10).rounded()))") } }
-        player.media = m
-        player.play()
-        applySound(); applyFit(); if !live { player.rate = rate }
+        startReq += 1; let my = startReq
+        let go = { [weak self] in
+            guard let s = self, s.startReq == my, !s.gone else { return }
+            s.player.media = m
+            s.player.play()
+            s.applySound(); s.applyFit(); if !s.live { s.player.rate = s.rate }
+        }
+        if player.media != nil { swapPlayer(then: go) } else { VLCOff.after(go) }
         openedAt = Date(); slowSaid = false; worked = false; tracksPicked = false; lastTimeMs = -1; stuckSince = nil
         userPaused = false; pausedAt = nil; wdT = -1; wdN = 0
         lvBehind = 0; lvLastWall = nil; lvLastT = -1; lvSkip = 0; lvDropped = false; lvLogged = false
@@ -624,7 +655,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         let now = Date()
         // a live pause kept 15 min: let the stream go (the provider's line, the phone's storage); play opens it at live
         if live, userPaused, !lvDropped, let p = pausedAt, now.timeIntervalSince(p) > 900 {
-            lvDropped = true; player.stop(); NSLog("shoof: live paused 15 min, stream closed")
+            lvDropped = true; swapPlayer(); NSLog("shoof: live paused 15 min, stream closed")
             lvPaint()
         }
         if !msgL.isHidden {
@@ -659,7 +690,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         if healHits.count >= 3 {
             healHits = []
             NSLog("shoof: 3 heals in 2 min, showing the error")
-            player.stop()
+            swapPlayer()
             fail(auto: everWorked)
             return
         }
@@ -1146,7 +1177,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private func mvOpen() {
         let n = lineMax >= 4 ? 4 : lineMax >= 3 ? 3 : 2
         guard live, urls.count > 1, lineMax >= 2 else { osd(tr("حسابك يسمح بشاشة وحدة", "Your account allows one screen")); return }
-        player.stop(); video.isHidden = true; spinner.stopAnimating(); hideMsg()
+        swapPlayer(); video.isHidden = true; spinner.stopAnimating(); hideMsg()
         mvBox.frame = view.bounds; mvBox.autoresizingMask = [.flexibleWidth, .flexibleHeight]; mvBox.backgroundColor = .black
         view.insertSubview(mvBox, aboveSubview: catcher)
         var slots: [Slot] = []
@@ -1217,7 +1248,8 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private func mvAssign(_ i: Int, _ ch: Int, _ then: (() -> Void)? = nil) {
         guard let m = mv, m.indices.contains(i), ids.indices.contains(ch) else { then?(); return }
         let s = m[i]
-        s.p.stop(); s.ch = ch; s.acct = ""; s.urls = []; s.u = 0
+        if s.p.media != nil { let old = s.p; s.p = VLCMediaPlayer(); s.p.drawable = s.view; VLCOff.stop(old) }
+        s.ch = ch; s.acct = ""; s.urls = []; s.u = 0
         s.label.text = names[ch] + " · " + tr("يفتح…", "opening…")
         mvReq += 1; s.req = mvReq
         if let t = then { mvDone[mvReq] = t }
@@ -1257,7 +1289,7 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
     private func mvClose() {
         guard let m = mv else { return }
         let keep = m[mvFocus].ch
-        m.forEach { $0.p.stop(); $0.p.drawable = nil }
+        m.forEach { VLCOff.stop($0.p) }
         mv = nil; mvDone = [:]
         mvBox.subviews.forEach { $0.removeFromSuperview() }; mvBox.removeFromSuperview()
         video.isHidden = false
@@ -1391,17 +1423,28 @@ final class PlayerVC: UIViewController, UIGestureRecognizerDelegate {
         timer?.invalidate(); timer = nil
         guardT?.invalidate(); guardT = nil; autoSince = nil
         sleepT?.invalidate(); osdT?.invalidate()
-        mv?.forEach { $0.p.stop() }; mv = nil
-        player.stop()
+        gone = true
+        mv?.forEach { VLCOff.stop($0.p) }; mv = nil
+        VLCOff.stop(player)
         if (o["local"] as? Bool) != true { Dl.shared.release() }
         Sdl.closed(o["showId"] as? String ?? "")      // auto-download: the show just watched moves on, once the player is gone
         UIApplication.shared.isIdleTimerDisabled = false
         AppDelegate.allowLandscape = false
         let h = host
-        dismiss(animated: true) {
-            h?.setNeedsUpdateOfSupportedInterfaceOrientationsIfAvailable(); PlayerVC.rotateBack(h)
-            if let f = then { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { f() } }
+        let finish = {
+            self.dismiss(animated: true) {
+                h?.setNeedsUpdateOfSupportedInterfaceOrientationsIfAvailable(); PlayerVC.rotateBack(h)
+                h?.view.setNeedsLayout(); h?.view.layoutIfNeeded()
+                if let f = then { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { f() } }
+            }
         }
+        // closed while sideways on a phone: the player turns upright first, then goes. Gone first, the upright-only
+        // screens under it were drawn sideways for a moment (the page shifted, or half of it stayed black)
+        let sideways = UIDevice.current.userInterfaceIdiom == .phone && (view.window?.windowScene?.interfaceOrientation.isLandscape ?? false)
+        if sideways {
+            PlayerVC.rotateBack(self)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { finish() }
+        } else { finish() }
     }
 
     /* ── orientation ── */

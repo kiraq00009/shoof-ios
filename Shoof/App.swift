@@ -70,6 +70,7 @@ final class WebVC: UIViewController, WKScriptMessageHandler, WKNavigationDelegat
     private let handler = SchemeHandler()
     private var reloads = 0
     private var ready = false
+    var isReady: Bool { ready }
     private var waiting: [() -> Void] = []
     let selfTest = UserDefaults.standard.string(forKey: "shoofTest") != nil
     private var shown: UIViewController?

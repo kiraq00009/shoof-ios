@@ -5,7 +5,7 @@ private func resumable(_ p: (t: Double, d: Double)?) -> Bool { guard let p = p e
 private func rating(_ v: Double) -> String { v > 0 ? String(format: "★ %.1f", v) : "" }
 private func hue(_ s: String) -> CGFloat { var h = 0; for u in s.unicodeScalars { h = (h * 31 + Int(u.value)) % 360 }; return CGFloat(h) / 360 }
 /// a big screen (iPad): poster beside the name; a phone: the picture behind it
-private var wideScreen: Bool { UIScreen.main.bounds.width > 700 }
+private var wideScreen: Bool { let b = UIScreen.main.bounds.size; return min(b.width, b.height) > 700 }   // a phone held sideways is still a phone
 private func symbol(_ n: String, _ size: CGFloat = 16) -> UIImage? { UIImage(systemName: n, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .bold)) }
 /// the provider's length («02:14:28», «134 min», «8040») → «2 h 14 min» / «54 min»
 private func hoursMins(_ raw: String) -> String {
@@ -66,8 +66,9 @@ final class DetailHead: UIView {
 
     init(_ it: Item) {
         let sz = UIScreen.main.bounds.size
-        big = sz.width > 700
-        backH = big ? min(sz.height * 0.72, 580) : min(sz.width * 0.86, 460)
+        let short = min(sz.width, sz.height)      // a page opened while the phone is still sideways (a player just closed) keeps the phone layout
+        big = short > 700
+        backH = big ? min(sz.height * 0.72, 580) : min(short * 0.86, 460)
         super.init(frame: .zero)
         back.contentMode = .scaleAspectFill; back.clipsToBounds = true; back.alpha = 0.92; back.backgroundColor = Theme.s1
         shade.colors = [Theme.bg.withAlphaComponent(0.45).cgColor, Theme.bg.withAlphaComponent(0.05).cgColor, Theme.bg.withAlphaComponent(0.72).cgColor, Theme.bg.cgColor]

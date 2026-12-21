@@ -480,10 +480,21 @@ final class SearchVC: UIViewController, UISearchBarDelegate, UITableViewDataSour
         view.backgroundColor = Theme.bg
         bar.placeholder = L.t("search_ph"); bar.delegate = self; bar.searchBarStyle = .minimal
         bar.searchTextField.textColor = Theme.tx
-        navigationItem.titleView = bar
+        // the field gets the screen's whole width under the bar (beside the back button it was narrow and its text cut off)
+        title = L.t("search")
+        bar.accessibilityIdentifier = "search.field"
         table.backgroundColor = Theme.bg; table.separatorColor = Theme.line; table.dataSource = self; table.delegate = self
         table.keyboardDismissMode = .onDrag
-        [table, state].forEach { $0.frame = view.bounds; $0.autoresizingMask = [.flexibleWidth, .flexibleHeight]; view.addSubview($0) }
+        [bar, table, state].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; view.addSubview($0) }
+        let g = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: g.topAnchor), bar.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 6),
+            bar.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -6),
+            table.topAnchor.constraint(equalTo: bar.bottomAnchor), table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor), table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            state.topAnchor.constraint(equalTo: table.topAnchor), state.bottomAnchor.constraint(equalTo: table.bottomAnchor),
+            state.leadingAnchor.constraint(equalTo: table.leadingAnchor), state.trailingAnchor.constraint(equalTo: table.trailingAnchor)
+        ])
         sortBar.names = [L.t("sort_best"), "★ " + L.t("s_rating"), L.t("s_year")]
         sortBar.onPick = { [weak self] _ in self?.draw() }
         sortBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 46)

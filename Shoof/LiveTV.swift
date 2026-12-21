@@ -39,7 +39,7 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
         if local { p.stop(clear: false) } else { p.handOff() }
     }
 
-    private let player = VLCMediaPlayer()
+    private var player = VLCMediaPlayer()
     private let video = UIView(), catcher = UIView(), controls = UIView()
     private let spin = UIActivityIndicatorView(style: .medium)
     private let msg = UILabel(), hint = UILabel(), liveTag = PadLabel()
@@ -130,7 +130,7 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
         LivePreview.shared = self
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { timer?.invalidate(); player.stop(); if held { Dl.shared.release() } }
+    deinit { timer?.invalidate(); VLCOff.stop(player); if held { Dl.shared.release() } }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive t: UITouch) -> Bool {
         var v = t.view
@@ -165,8 +165,12 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
         m.addOption(":http-reconnect")
         // pause: VLC keeps reading the same connection into timeshift files here and plays on from the paused second
         m.addOption(":input-timeshift-path=" + NSTemporaryDirectory())
-        player.media = m
-        player.play()
+        let my = req
+        retire { [weak self] in
+            guard let s = self, s.req == my, s.playing else { return }
+            s.player.media = m
+            s.player.play()
+        }
         worked = false; openedAt = Date(); lastT = -1; lastState = .opening
         userPaused = false; pausedAt = nil; lvDropped = false; lvBehind = 0; lvLastWall = nil; lvLastT = -1
         wdT = -1; wdAt = Date(); wdNudged = false
@@ -228,7 +232,7 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
     private func stallGuard(_ st: VLCMediaPlayerState, _ t: Int32) {
         let now = Date()
         // a pause held 15 min: let the line go (the provider, the phone's storage); play opens it again at live
-        if userPaused, !lvDropped, let p = pausedAt, now.timeIntervalSince(p) > 900 { lvDropped = true; player.stop(); paintBehind() }
+        if userPaused, !lvDropped, let p = pausedAt, now.timeIntervalSince(p) > 900 { lvDropped = true; retire(); paintBehind() }
         let wants = worked && !userPaused && !lvDropped && msg.isHidden && st != .paused && st != .stopped && st != .ended && st != .error
             && UIApplication.shared.applicationState == .active
         if !wants || abs(Int64(t) - Int64(wdT)) > 300 { wdT = t; wdAt = now; wdNudged = false; return }
@@ -261,8 +265,14 @@ final class LivePreview: UIView, UIGestureRecognizerDelegate {
     private func stopMedia() {
         req += 1
         timer?.invalidate(); timer = nil
-        player.stop()
+        retire()
         spin.stopAnimating()
+    }
+    /// the playing VLC closes on a side queue (never the main thread: it froze the screen) and a fresh one takes the picture
+    private func retire(then: (() -> Void)? = nil) {
+        let old = player
+        if old.media != nil { player = VLCMediaPlayer(); player.drawable = video }
+        VLCOff.stop(old, then: then)
     }
     /// stops and frees the line; `clear` also forgets the channel (the ✕)
     func stop(clear: Bool) {
@@ -335,7 +345,8 @@ final class EpgCard: UIControl {
             col.topAnchor.constraint(equalTo: topAnchor, constant: 9), col.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -9),
             col.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10), col.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             sign.widthAnchor.constraint(equalToConstant: 15).withPriority(UILayoutPriority(999)), sign.heightAnchor.constraint(equalToConstant: 15),
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 80)
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 80),
+            heightAnchor.constraint(lessThanOrEqualToConstant: 116)      // a tall column (an iPad upright) never stretches the cards into empty boxes
         ])
         addTarget(self, action: #selector(fire), for: .touchUpInside)
         isAccessibilityElement = true
@@ -548,7 +559,8 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let w = view.bounds.width >= 900
+        // three columns only on an iPad: a big iPhone held sideways is 900+ wide too, and it must keep its one column
+        let w = UIDevice.current.userInterfaceIdiom == .pad && view.bounds.width >= 900
         if w != wide { arrange(w) }
     }
 
@@ -579,6 +591,7 @@ final class LiveVC: UIViewController, UITableViewDataSource, UITableViewDelegate
         infoRow.axis = .horizontal; infoRow.spacing = 10; infoRow.alignment = .center
         cardRow.axis = .horizontal; cardRow.distribution = .fillEqually; cardRow.spacing = 8; cardRow.alignment = .fill
         cards.forEach { cardRow.addArrangedSubview($0) }
+        cardRow.setContentHuggingPriority(.required, for: .vertical); infoRow.setContentHuggingPriority(.required, for: .vertical)
         spacer.setContentHuggingPriority(UILayoutPriority(1), for: .vertical)
         spacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .vertical)
         [preview, infoRow, cardRow, spacer].forEach { top.addArrangedSubview($0) }
