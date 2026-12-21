@@ -41,7 +41,7 @@ jobs:
         run: |
           mkdir -p shots
           (xcrun simctl spawn $UDID log stream --style compact --predicate 'eventMessage CONTAINS "shoof:"' > shots/ui-app.log 2>&1 &)
-          xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -destination "id=$UDID" -derivedDataPath sd CODE_SIGNING_ALLOWED=NO $ARCHX test-without-building > ui.log 2>&1 && echo "UI=0" >> $GITHUB_ENV || echo "UI=1" >> $GITHUB_ENV
+          xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -destination "id=$UDID" -derivedDataPath sd CODE_SIGNING_ALLOWED=NO $ARCHX -only-testing:ShoofUITests/PlayerTouchTests test-without-building > ui.log 2>&1 && echo "UI=0" >> $GITHUB_ENV || echo "UI=1" >> $GITHUB_ENV
           grep -E "Test Case|error|XCTAssert|passed|failed" ui.log | tail -40 | tee shots/uitest.txt
       - name: Run + screenshots
         run: |
@@ -56,3 +56,51 @@ jobs:
         with: { name: Shoof-shots, path: shots, if-no-files-found: warn }
       - name: Touch test result
         run: test "$UI" = "0"
+  audit:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate && pod install
+      - name: Pick devices (small iPhone, big iPhone, iPad)
+        run: |
+          xcrun simctl list devices available -j > devs.json
+          python3 - <<'PY' >> $GITHUB_ENV
+          import json
+          d=json.load(open('devs.json'))['devices']
+          rt=sorted([k for k in d if 'iOS' in k], key=lambda k:[int(x) for x in k.split('iOS-')[-1].split('-')])[-1]
+          L=d[rt]
+          def f(c):
+              r=[x for x in L if c(x['name'])]
+              return r[0]['udid'] if r else ''
+          print('D_SMALL='+f(lambda n:'iPhone SE' in n or n.endswith('mini') or n=='iPhone 16e'))
+          print('D_BIG='+f(lambda n:'Pro Max' in n or 'Plus' in n))
+          print('D_PAD='+f(lambda n:n.startswith('iPad') and 'mini' not in n))
+          print('D_ANY='+[x['udid'] for x in L if x['name'].startswith('iPhone')][-1])
+          PY
+          cat $GITHUB_ENV
+      - name: Build for testing
+        run: |
+          B() { xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath sd CODE_SIGNING_ALLOWED=NO "$@" build-for-testing > sim.log 2>&1; }
+          if B; then echo ok; else grep -n "error:" sim.log | head -20; B ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO || { grep -n "error:" sim.log | head -60; exit 1; }; echo "ARCHX=ARCHS=x86_64" >> $GITHUB_ENV; fi
+      - name: Fake provider
+        run: cd ci && (node mock.js > ../mock.log 2>&1 &) && sleep 3 && curl -s -o /dev/null -w "%{http_code}\n" "http://127.0.0.1:4901/player_api.php?username=tester&password=test123"
+      - name: Tour on each device
+        run: |
+          mkdir -p audit
+          for k in SMALL BIG PAD; do
+            eval U=\$D_$k; [ -z "$U" ] && { echo "no $k device"; continue; }
+            N=$(xcrun simctl list devices | grep "$U" | sed 's/ (.*//;s/^ *//'); echo "== $k: $N"
+            mkdir -p "audit/$k"; echo "$N" > "audit/$k/device.txt"
+            xcrun simctl boot "$U" || true; xcrun simctl bootstatus "$U" -b
+            (xcrun simctl spawn "$U" log stream --style compact --predicate 'eventMessage CONTAINS "shoof:" OR eventMessage CONTAINS "AUDIT"' > "audit/$k/app.log" 2>&1 &)
+            TEST_RUNNER_SHOTS="$PWD/audit/$k" xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -destination "id=$U" -derivedDataPath sd CODE_SIGNING_ALLOWED=NO $ARCHX -only-testing:ShoofUITests/AuditTour test-without-building -resultBundlePath "audit/$k.xcresult" > "audit/$k/xcodebuild.log" 2>&1 || echo "tour $k ended with errors"
+            grep -E "Test Case|error:" "audit/$k/xcodebuild.log" | tail -10
+            ls "audit/$k" | head -80
+            xcrun simctl spawn "$U" log show --last 20m --predicate 'process == "Shoof"' --style compact 2>/dev/null | grep -iE "exception|crash|fatal|constraint" | tail -200 > "audit/$k/problems.log" || true
+            xcrun simctl shutdown "$U" || true
+          done
+          cp mock.log audit/ || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: Shoof-audit, path: audit, if-no-files-found: warn }

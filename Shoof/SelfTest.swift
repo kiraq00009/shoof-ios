@@ -22,6 +22,7 @@ enum SelfTest {
         let ui = UserDefaults.standard.string(forKey: "shoofTest") == "ui"
         Api.ensureLogin(mock) { ok, _ in
             log("engine ready + login ok=\(ok ? 1 : 0) after \(Int(Date().timeIntervalSince(t0)))s")
+            if UserDefaults.standard.string(forKey: "shoofTest") == "audit" { log("audit: ready, the test walks"); return }   // AuditTour drives the screens itself
             if ui {   // the touch test (ShoofUITests): straight into a film
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { Play.send(["type": "vod", "id": "500", "x": "mp4", "title": "UI test", "startAt": 0, "autoNext": false, "kl": -1]); log("ui: play film") }
                 return
