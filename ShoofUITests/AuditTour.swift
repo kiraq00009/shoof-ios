@@ -89,7 +89,7 @@ final class AuditTour: XCTestCase {
         // live: categories, one category, a channel in the small picture, then big and back
         if tab(1) {
             sleep(5); both("live")
-            if let c = firstCell(app.tables["live.cats"]) {
+            if let c = firstCell(app.tables.matching(identifier: "live.cats")) {
                 c.tap(); sleep(4); both("live-channels")
                 let ch = app.tables.matching(NSPredicate(format: "identifier != 'live.cats'")).cells.element(boundBy: 1)
                 if ch.waitForExistence(timeout: 8) && ch.isHittable {
