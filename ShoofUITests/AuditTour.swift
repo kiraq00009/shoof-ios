@@ -20,8 +20,9 @@ final class AuditTour: XCTestCase {
     }
     private func turn(_ o: UIDeviceOrientation) { XCUIDevice.shared.orientation = o; sleep(2) }
     private func tab(_ i: Int) -> Bool {
-        let b = app.tabBars.buttons.element(boundBy: i)
-        guard b.waitForExistence(timeout: 10) else { note("tab \(i) missing"); return false }
+        var b = app.buttons["tabbar.\(i)"].firstMatch
+        if !b.waitForExistence(timeout: 5) { b = app.tabBars.buttons.element(boundBy: i) }
+        guard b.waitForExistence(timeout: 5) else { note("tab \(i) missing"); return false }
         b.tap(); sleep(3); return true
     }
     private func back() {
@@ -49,7 +50,7 @@ final class AuditTour: XCTestCase {
         app.launchArguments = ["-shoofTest", "audit"]
         app.launch()
         let t0 = Date()
-        guard app.tabBars.firstMatch.waitForExistence(timeout: 120) else { shot("no-tabs"); finish(); return }
+        guard app.buttons["tabbar.0"].firstMatch.waitForExistence(timeout: 120) || app.tabBars.firstMatch.exists else { shot("no-tabs"); finish(); return }
         note("tabs after \(Int(Date().timeIntervalSince(t0)))s")
         sleep(8)
 
@@ -89,12 +90,15 @@ final class AuditTour: XCTestCase {
         // live: categories, one category, a channel in the small picture, then big and back
         if tab(1) {
             sleep(5); both("live")
-            if let c = firstCell(app.tables.matching(identifier: "live.cats")) {
-                c.tap(); sleep(4); both("live-channels")
+            let cats = app.tables.matching(identifier: "live.cats").cells
+            if cats.firstMatch.waitForExistence(timeout: 15), cats.count > 1 {
+                cats.element(boundBy: 1).tap(); sleep(4); both("live-channels")
                 let ch = app.tables.matching(NSPredicate(format: "identifier != 'live.cats'")).cells.element(boundBy: 1)
                 if ch.waitForExistence(timeout: 8) && ch.isHittable {
                     ch.tap(); sleep(10); both("live-preview")
                     let full = app.buttons["live.preview.full"]
+                    if !(full.exists && full.isHittable) { app.otherElements.matching(identifier: "live.preview").firstMatch.tap(); sleep(1) }
+                    if !(full.exists && full.isHittable) { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22)).tap(); sleep(1); shot("live-preview-tapped") }
                     if full.exists && full.isHittable {
                         full.tap(); sleep(10); shot("live-player")
                         turn(.landscapeLeft); sleep(3); shot("live-player-wide")

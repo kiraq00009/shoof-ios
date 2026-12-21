@@ -238,13 +238,15 @@ final class MainTabs: UITabBarController {
             n.tabBarItem = UITabBarItem(title: title, image: UIImage(systemName: icon), selectedImage: UIImage(systemName: icon + ".fill") ?? UIImage(systemName: icon))
             return n
         }
-        viewControllers = [
+        let list = [
             make(HomeVC(), L.t("home"), "house"),
             make(LiveVC(), L.t("live"), "dot.radiowaves.left.and.right"),
             make(RowsVC(type: "vod"), L.t("movies"), "film"),
             make(RowsVC(type: "series"), L.t("series"), "tv"),
             make(SettingsVC(), L.t("settings"), "gearshape")
         ]
+        for (i, v) in list.enumerated() { v.tabBarItem.accessibilityIdentifier = "tabbar.\(i)" }   // the cloud test finds the tabs on iPhone and iPad alike
+        viewControllers = list
         view.backgroundColor = Theme.bg
     }
     func goTab(_ k: Int) { selectedIndex = k; (selectedViewController as? UINavigationController)?.popToRootViewController(animated: false) }
