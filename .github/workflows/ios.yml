@@ -94,7 +94,7 @@ jobs:
             mkdir -p "audit/$k"; echo "$N" > "audit/$k/device.txt"
             xcrun simctl boot "$U" || true; xcrun simctl bootstatus "$U" -b
             (xcrun simctl spawn "$U" log stream --style compact --predicate 'eventMessage CONTAINS "shoof:" OR eventMessage CONTAINS "AUDIT"' > "audit/$k/app.log" 2>&1 &)
-            TEST_RUNNER_SHOTS="$PWD/audit/$k" xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -destination "id=$U" -derivedDataPath sd CODE_SIGNING_ALLOWED=NO $ARCHX -only-testing:ShoofUITests/AuditTour test-without-building -resultBundlePath "audit/$k.xcresult" > "audit/$k/xcodebuild.log" 2>&1 || echo "tour $k ended with errors"
+            TEST_RUNNER_SHOTS="$PWD/audit/$k" xcodebuild -workspace Shoof.xcworkspace -scheme Shoof -destination "id=$U" -derivedDataPath sd CODE_SIGNING_ALLOWED=NO $ARCHX -only-testing:ShoofUITests/AuditTour test-without-building -resultBundlePath "audit/$k.xcresult" > "audit/$k/xcodebuild.log" 2>&1 || { echo "tour $k ended with errors"; echo "BAD=1" >> $GITHUB_ENV; }
             grep -E "Test Case|error:" "audit/$k/xcodebuild.log" | tail -10
             ls "audit/$k" | head -80
             xcrun simctl spawn "$U" log show --last 20m --predicate 'process == "Shoof"' --style compact 2>/dev/null | grep -iE "exception|crash|fatal|constraint" | tail -200 > "audit/$k/problems.log" || true
@@ -104,3 +104,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: Shoof-audit, path: audit, if-no-files-found: warn }
+      - name: Tour result
+        run: test "$BAD" != "1"

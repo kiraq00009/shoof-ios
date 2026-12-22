@@ -26,10 +26,15 @@ final class AuditTour: XCTestCase {
         b.tap(); sleep(3); return true
     }
     /// the player's buttons come and go with a tap: tapped until its close button shows, then closed
+    private func tabsBack() -> Bool { app.buttons["tabbar.0"].firstMatch.exists || app.tabBars.firstMatch.exists || app.navigationBars.firstMatch.exists }
     private func closePlayer(_ what: String) {
         let close = app.buttons["player.close"].firstMatch
         for _ in 0..<4 {
-            if close.waitForExistence(timeout: 2) { close.tap(); note("\(what): closed"); return }
+            if close.waitForExistence(timeout: 2) {
+                close.tap()
+                for i in 0..<8 { if !close.exists && tabsBack() { note("\(what): closed after \(i)s"); return }; sleep(1) }
+                note("\(what): STILL OPEN 8s after the close tap"); continue
+            }
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap(); sleep(1)
         }
         note("\(what): close not reachable")
@@ -105,7 +110,6 @@ final class AuditTour: XCTestCase {
                 if ch.waitForExistence(timeout: 8) && ch.isHittable {
                     ch.tap(); sleep(10); both("live-preview")
                     let full = app.buttons["live.preview.full"]
-                    if !(full.exists && full.isHittable) { app.otherElements.matching(identifier: "live.preview").firstMatch.tap(); sleep(1) }
                     if !(full.exists && full.isHittable) { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.22)).tap(); sleep(1); shot("live-preview-tapped") }
                     if full.exists && full.isHittable {
                         full.tap(); sleep(10); shot("live-player")
