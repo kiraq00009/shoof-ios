@@ -46,7 +46,7 @@ final class HeroCell: UICollectionViewCell {
 
 final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
     private enum Kind { case hero, posters }
-    private struct Row { var kind: Kind; var title: String; var items: [Item]; var prog: [Double?] = []; var sub: [String?] = []; var more: (() -> Void)? = nil }
+    private struct Row { var kind: Kind; var title: String; var key = ""; var items: [Item]; var prog: [Double?] = []; var sub: [String?] = []; var more: (() -> Void)? = nil }
     private var rows: [Row] = []
     private var cv: UICollectionView!
     private let state = StateView()
@@ -96,6 +96,7 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         navigationItem.rightBarButtonItems = bar
     }
 
+    private var rowOrder: [String] = [], rowOff: [String] = []
     @objc func reload() {
         emptyWrap.isHidden = true
         if rows.isEmpty { state.loading() }
@@ -103,6 +104,10 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         var vodOk = false, serOk = false, raw = 0
         let count: ([String: Any]) -> Int = { j in ((j["items"] as? [Any]) ?? []).count + ((j["total"] as? NSNumber)?.intValue ?? 0) }
         let g = DispatchGroup()
+        g.enter(); Api.call("/api/layout") { [weak self] st, j in     // the owner's order for the home rows (panel)
+            if st == 200, let h = j["home"] as? [String: Any] { self?.rowOrder = h["o"] as? [String] ?? []; self?.rowOff = h["h"] as? [String] ?? [] }
+            g.leave()
+        }
         g.enter(); Api.call("/api/hero?lang=" + L.lang) { [weak self] st, j in
             self?.hero = ((j["items"] as? [[String: Any]]) ?? []).compactMap { h in (h["it"] as? [String: Any]).flatMap { Item($0, type: h["t"] as? String ?? "vod") } }.filter(okItem)
             if st != 200 { self?.err = Accounts.errorText(j) }
@@ -190,11 +195,11 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         // new episodes of the shows being watched or in the list (the row goes once the show is opened)
         if Api.kind != "m3u" && !Store.kidsMode {
             let f = NewEps.fresh()
-            if !f.isEmpty { R.append(Row(kind: .posters, title: L.t("ne_t"), items: f.map { $0.it }, sub: f.map { e -> String? in e.n == 1 ? L.t("ne_one") : L.t("ne_n", ["n": "\(e.n)"]) })) }
+            if !f.isEmpty { R.append(Row(kind: .posters, title: L.t("ne_t"), key: "new", items: f.map { $0.it }, sub: f.map { e -> String? in e.n == 1 ? L.t("ne_one") : L.t("ne_n", ["n": "\(e.n)"]) })) }
         }
         let cont = Store.continueList().prefix(20)
         if !cont.isEmpty {
-            var r = Row(kind: .posters, title: L.t("continue_watching"), items: [])
+            var r = Row(kind: .posters, title: L.t("continue_watching"), key: "cont", items: [])
             for e in cont {
                 let isEp = (e["type"] as? String) == "ep"
                 var it = Item(type: isEp ? "series" : "vod", id: isEp ? (e["show"] as? String ?? "") : (e["id"] as? String ?? ""), n: e["n"] as? String ?? "")
@@ -205,7 +210,7 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
             R.append(r)
         }
         let fav = Store.favs().filter { $0.type != "live" }
-        if !fav.isEmpty { R.append(Row(kind: .posters, title: L.t("fav_list"), items: Array(fav.prefix(30)))) }
+        if !fav.isEmpty { R.append(Row(kind: .posters, title: L.t("fav_list"), key: "fav", items: Array(fav.prefix(30)))) }
         // what is on the phone: watchable without internet (a show appears once, for all its episodes)
         var seen = Set<String>(), dls: [Item] = []
         for e in Dl.shared.list where (e["st"] as? String) == "done" {
@@ -217,9 +222,12 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
                 dls.append(it)
             }
         }
-        if !dls.isEmpty { R.append(Row(kind: .posters, title: "⬇ " + L.t("off_t"), items: dls, more: { [weak self] in self?.navigationController?.pushViewController(DlVC(), animated: true) })) }
-        if !vod.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_movies"), items: vod, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(2) })) }
-        if !ser.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_series"), items: ser, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(3) })) }
+        if !dls.isEmpty { R.append(Row(kind: .posters, title: "⬇ " + L.t("off_t"), key: "dl", items: dls, more: { [weak self] in self?.navigationController?.pushViewController(DlVC(), animated: true) })) }
+        if !vod.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_movies"), key: "movies", items: vod, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(2) })) }
+        if !ser.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_series"), key: "series", items: ser, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(3) })) }
+        // the owner's order (panel): the big pictures stay on top, a row it does not name keeps its place after the named ones
+        let at: (Row) -> Int = { [rowOrder] r in r.kind == .hero ? -1 : (rowOrder.firstIndex(of: r.key) ?? 99) }
+        R = R.filter { !rowOff.contains($0.key) }.enumerated().sorted { (at($0.element), $0.offset) < (at($1.element), $1.offset) }.map { $0.element }
         var parts: [String] = []
         for r in R {
             let ids: String = r.items.map { $0.key }.joined(separator: ",")

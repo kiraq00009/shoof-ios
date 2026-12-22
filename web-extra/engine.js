@@ -368,7 +368,88 @@
     return { url: u, off: Math.max(-12, Math.min(12, Math.round(Number(b.epgOff) || 0))) };
   }
 
+  /* The owner's arrangement (panel): section order, sections switched off, home rows. Sections go by their folded name, so it
+     fits any playlist. Read from our own server at most every half hour, kept on the device; without it (or offline on a first
+     run) every list stays as the provider sends it. The viewer's own order and switches are applied by the app on top. */
+  var ADULT_C = /\b(adults?|xxx|porn|18\s*\+|for adults|sex)\b|\+\s*18|18\s*\+|للكبار|بالغين|اباحي|إباحي/i;
+  var KIDS_C = /(kid|child|enfant|kinder|niñ|infantil|cartoon|toon|disney|pixar|dreamworks|family|famil|junior|baby|bebe|bambin|çocuk|дет|أطفال|اطفال|كرتون|رسوم|عائل|سبيستون|spacetoon|nick)/i;
+  function layoutOf(host) {
+    if (host.__lay) return host.__lay;
+    var cur = null, key = null, at = 0, busy = null, read = false, KEY = 'owner-layout';
+    function take(t) {
+      var j = null; try { j = JSON.parse(t); } catch (e) {}
+      if (!j || !j.cats || !j.home) return false;
+      cur = j; key = {};
+      ['live', 'vod', 'series'].forEach(function (ty) {
+        var x = j.cats[ty] || {}, o = {}, h = {};
+        (x.o || []).forEach(function (n, i) { o[foldText(n)] = i + 1; }); (x.h || []).forEach(function (n) { h[foldText(n)] = 1; });
+        key[ty] = { o: o, h: h, any: (x.o || []).length + (x.h || []).length > 0, hid: (x.h || []).length > 0 };
+      });
+      return true;
+    }
+    async function ask() {
+      var r = await host.net.open(host.layoutUrl || 'https://easyplayerpro.com/api/admin/layout.json', {}), d = new TextDecoder('utf-8'), t = '';
+      if (r.status !== 200) { try { r.cancel(); } catch (e) {} return; }
+      for await (var c of r.body) { t += d.decode(c, { stream: true }); if (t.length > 600000) { r.cancel(); return; } }
+      t += d.decode();
+      if (take(t)) host.store.set(KEY, t);
+    }
+    async function ready() {
+      if (!read) { read = true; try { var s = await host.store.get(KEY); if (s && !cur) take(s); } catch (e) {} }
+      if (Date.now() - at > 30 * 60000 && !busy) { at = Date.now(); busy = ask().catch(function () { at = Date.now() - 25 * 60000; }).then(function () { busy = null; }); }
+      if (!cur && busy) await Promise.race([busy, new Promise(function (ok) { setTimeout(ok, 1500); })]);   // a first run waits a moment, never longer
+      return cur;
+    }
+    /* what this device leaves out (POST /api/guard; the PC app): adult sections, all but the kids' sections, and the viewer's own switches (by id) */
+    var G = { adult: false, kids: false, hid: {} };
+    function shut(ty, c, raw) {
+      if (G.adult && ADULT_C.test(c.name)) return true;
+      if (G.kids && !KIDS_C.test(c.name)) return true;
+      return !raw && !!(G.hid[ty] && G.hid[ty][c.id]);
+    }
+    host.__lay = {
+      ready: ready,
+      guard: function (b) {
+        var h = {}; ['live', 'vod', 'series'].forEach(function (ty) { h[ty] = {}; ((b.hid || {})[ty] || []).forEach(function (id) { h[ty][id] = 1; }); });
+        G = { adult: !!b.adult, kids: !!b.kids, hid: h };
+      },
+      strict: function () { return G.kids; },
+      okName: function (n) { return !G.adult || !ADULT_T.test(n); },
+      checks: function () { return G.adult; },
+      arrange: function (ty, C, raw) {
+        var K = key && key[ty];
+        C = C.filter(function (c) { return !shut(ty, c, raw); });
+        if (!K || !K.any) return C;
+        return C.map(function (c, i) { var f = foldText(c.name); return { c: c, i: i, h: K.h[f], o: K.o[f] || 1e9 }; }).filter(function (x) { return !x.h; })
+          .sort(function (a, b) { return a.o - b.o || a.i - b.i; }).map(function (x) { return x.c; });
+      },
+      off: function (ty, C) {
+        var K = key && key[ty], o = null, hid = K && K.hid;
+        C.forEach(function (c) { if ((hid && K.h[foldText(c.name)]) || shut(ty, c)) (o = o || {})[c.id] = 1; });
+        return o;
+      },
+      home: function () { return (cur && cur.home) || { o: [], h: [] }; }
+    };
+    return host.__lay;
+  }
+
   function account(host) {
+    var LAY = layoutOf(host), seen = {};
+    /* a joined list without the titles of the sections the owner switched off (the same array while nothing changed) */
+    async function shownOf(type, L) {
+      await LAY.ready();
+      var C = null; try { C = await catsRaw(type); } catch (e) { return L; }
+      var off = LAY.off(type, C), strict = LAY.strict(), names = LAY.checks(); if (!off && !strict && !names) return L;
+      off = off || {};
+      var known = {}; if (strict) C.forEach(function (c) { known[c.id] = 1; });   // kids: a title in no known section stays out too
+      var tag = (strict ? 'k' : '') + (names ? 'a' : '') + Object.keys(off).join(','), m = seen[type];
+      if (m && m.src === L && m.tag === tag) return m.out;
+      var out = L.filter(function (x) { return !off[x.c] && (!strict || known[x.c]) && (!names || LAY.okName(x.n)); });
+      seen[type] = { src: L, tag: tag, out: out };
+      return out;
+    }
+    async function shownList(type) { return shownOf(type, await getList(type)); }
+    async function shownNewest(type) { var r = await getNewest(type); return { L: await shownOf(type, r.L), partial: r.partial }; }
     var net = host.net, store = host.store;
     var kind = '', hosts = [], user = '', pass = '', goodHost = null, ck = '', account = {}, m3u = [];
     var stk = null, stIdx = {}, ua = '';   // ua: the player name this account shows the provider (empty = the app's own)   // Stalker portal: { origin, mac, token, ep } and every item seen (with its private play command)
@@ -577,8 +658,9 @@
     function byAdded(a, b) { return b.a - a.a; }
 
     /* the categories with how many channels each holds (live only, from the whole list: one list request, never a stream) */
-    async function cats(type) {
-      var C = await catsRaw(type);
+    async function cats(type, raw) {
+      await LAY.ready();
+      var C = LAY.arrange(type, await catsRaw(type), raw);
       if (type !== 'live' || kind === 'stalker') return C;
       var L = null;
       if (kind === 'm3u') L = m3u.filter(function (x) { return x.k === 'live'; });
@@ -621,8 +703,8 @@
       checkType(t); q = q || {};
       var L, partial = false;
       if (cat) L = await getCatList(t, cat);
-      else if (t !== 'live') { var r = await getNewest(t); L = r.L; partial = r.partial; }
-      else L = await getList(t);
+      else if (t !== 'live') { var r = await shownNewest(t); L = r.L; partial = r.partial; }
+      else L = await shownList(t);
       L = sortFilter(L, q.sort, q.yr, q.minr);
       return { total: L.length, partial: partial, items: L.slice(off, off + lim).map(function (x) { return pub(x, t); }) };
     }
@@ -630,14 +712,14 @@
       var term = foldText(term0), out = {};
       for (var t of ['live', 'vod', 'series']) {
         var L = [];
-        if (term.length >= 2) { try { L = await getList(t); } catch (e) { L = []; } }
+        if (term.length >= 2) { try { L = await shownList(t); } catch (e) { L = []; } }
         out[t] = term.length >= 2 ? searchScored(L, term, lang).map(function (h) { return pub(h[1], t); }) : [];
       }
       return out;
     }
     async function hero(lang) {
       if (kind === 'm3u') return { items: [] };
-      var r = await Promise.all([getNewest('vod').catch(function () { return { L: [] }; }), getNewest('series').catch(function () { return { L: [] }; })]);
+      var r = await Promise.all([shownNewest('vod').catch(function () { return { L: [] }; }), shownNewest('series').catch(function () { return { L: [] }; })]);
       var lg = str(lang).slice(0, 2).toLowerCase();
       return { items: heroMix(pickHero(r[0].L, 'vod', 9, lg), pickHero(r[1].L, 'series', 6, lg)).map(function (h) { var o = pub(h.x, h.t); o.y = Y(h.x); return { t: h.t, it: o }; }) };
     }
@@ -1065,7 +1147,7 @@
       switch (p) {
         case '/api/logout': kind = ''; return { ok: true };
         case '/api/refresh': return refresh(q.go === '1');
-        case '/api/cats': checkType(t); return { items: await cats(t) };
+        case '/api/cats': checkType(t); return { items: await cats(t, q.raw === '1') };
         case '/api/items': return items(t, q.cat || '', int(q.off), Math.min(300, Math.max(1, int(q.lim) || 120)), q);
         case '/api/search': return search(q.q || '', q.lang || '');
         case '/api/hero': return hero(q.lang || '');
@@ -1077,7 +1159,7 @@
         case '/api/xmltv': return xgStatus(q.load === '1');
         case '/api/chno': {   // a channel by its number, from any category (the player's number pad)
           var n = int(q.n); if (kind === 'm3u' || !(n > 0)) throw new ApiError(404, 'not_found');
-          var LL = await getList('live'), ch = null;
+          var LL = await shownList('live'), ch = null;
           for (var ci = 0; ci < LL.length; ci++) if (int(LL[ci].no) === n) { ch = LL[ci]; break; }
           if (!ch) throw new ApiError(404, 'not_found');
           return { id: ch.id, cat: ch.c, n: ch.n, i: ch.i };
@@ -1089,7 +1171,7 @@
     return {
       route: route, streamWorked: streamWorked,
       kind: function () { return kind; }, info: function () { return account; },
-      getList: getList, getNewest: getNewest, getCatList: getCatList, cats: cats, pub: pub,
+      getList: getList, shownList: shownList, shownNewest: shownNewest, getCatList: getCatList, cats: cats, pub: pub,
       series: series, alts: alts
     };
   }
@@ -1155,7 +1237,7 @@
         return out;
       }
       async function joined(t1, cap) {
-        var rs = await Promise.all(E.map(function (e) { return (t1 === 'live' ? e.getList(t1).then(function (L) { return { L: L }; }) : e.getNewest(t1)).catch(function () { return { L: [], partial: true }; }); }));
+        var rs = await Promise.all(E.map(function (e) { return (t1 === 'live' ? e.shownList(t1).then(function (L) { return { L: L }; }) : e.shownNewest(t1)).catch(function () { return { L: [], partial: true }; }); }));
         var partial = rs.some(function (r) { return r.partial; });
         if (partial) { var all = []; rs.forEach(function (r, k) { r.L.slice(0, cap).forEach(function (x) { all.push(tagK(k, x)); }); }); return { partial: true, L: all }; }
         return { partial: false, L: mergeLists(t1, rs.map(function (r) { return r.L; }), t1 === 'live') };
@@ -1194,7 +1276,7 @@
         if (term.length < 2) return { live: [], vod: [], series: [] };
         var outs = {};
         for (var ty of ['live', 'vod', 'series']) {
-          var per = await Promise.all(E.map(function (e) { return e.getList(ty).catch(function () { return []; }); }));
+          var per = await Promise.all(E.map(function (e) { return e.shownList(ty).catch(function () { return []; }); }));
           var hits = [], seen = new Set();
           per.forEach(function (Lk, k) { searchScored(Lk, term, lang).forEach(function (h) { hits.push([h[0], k, h[1]]); }); });
           hits.sort(function (x, y) { return x[0] - y[0]; });
@@ -1261,6 +1343,8 @@
     async function route(p, method, b, q) {
       if (p === '/api/login') return login(b);
       if (p === '/api/merge') return merge(b);
+      if (p === '/api/guard') { layoutOf(host).guard(b || {}); return { ok: true }; }
+      if (p === '/api/layout') { var LY = layoutOf(host); await LY.ready(); return { home: LY.home() }; }
       var s = sessions[q.__sid || ''];
       if (!s) throw new ApiError(401, 'no_session');
       s.seen = Date.now();
