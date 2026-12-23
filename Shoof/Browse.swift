@@ -141,6 +141,7 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         }
     }
     private func shown() {
+        Img.tellPosters()
         rebuild()
         if rows.isEmpty { if let e = err { state.failed(e) } else { state.empty() } } else { state.hide() }
         // new episodes (every 6 h) and the auto-downloads (every hour), once the page is there; one show at a time
@@ -191,7 +192,7 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
     }
     @objc private func rebuild() {
         var R: [Row] = []
-        if !hero.isEmpty { R.append(Row(kind: .hero, title: "", items: Array(hero.prefix(10)))) }
+        if !hero.isEmpty { R.append(Row(kind: .hero, title: "", key: "hero", items: Array(hero.prefix(10)))) }
         // new episodes of the shows being watched or in the list (the row goes once the show is opened)
         if Api.kind != "m3u" && !Store.kidsMode {
             let f = NewEps.fresh()
@@ -225,8 +226,8 @@ final class HomeVC: UIViewController, UICollectionViewDataSource, UICollectionVi
         if !dls.isEmpty { R.append(Row(kind: .posters, title: "⬇ " + L.t("off_t"), key: "dl", items: dls, more: { [weak self] in self?.navigationController?.pushViewController(DlVC(), animated: true) })) }
         if !vod.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_movies"), key: "movies", items: vod, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(2) })) }
         if !ser.isEmpty { R.append(Row(kind: .posters, title: L.t("latest_series"), key: "series", items: ser, more: { [weak self] in (self?.tabBarController as? MainTabs)?.goTab(3) })) }
-        // the owner's order (panel): the big pictures stay on top, a row it does not name keeps its place after the named ones
-        let at: (Row) -> Int = { [rowOrder] r in r.kind == .hero ? -1 : (rowOrder.firstIndex(of: r.key) ?? 99) }
+        // the owner's order (panel): the big pictures are on top unless it says otherwise, a row it does not name keeps its place after the named ones
+        let at: (Row) -> Int = { [rowOrder] r in rowOrder.firstIndex(of: r.key) ?? (r.kind == .hero ? -1 : 99) }
         R = R.filter { !rowOff.contains($0.key) }.enumerated().sorted { (at($0.element), $0.offset) < (at($1.element), $1.offset) }.map { $0.element }
         var parts: [String] = []
         for r in R {

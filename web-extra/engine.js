@@ -120,18 +120,40 @@
     if (lang && p.toLowerCase() === lang) return 0;
     return 2;
   }
-  function searchListOne(L, term, lang) {
+  /* the search page's filters (year, rating, language mark, 4K); null = none. They run before the cut to 60, so a filter never hides what lies further down */
+  var MARKS = { ar: /^\s*[\[|(]?\s*(AR|EAR|ARB|ARAB|KSA|EG|UAE)\b/i, en: /^\s*[\[|(]?\s*(EN|ENG|US|USA|UK)\b/i, tr: /^\s*[\[|(]?\s*(TR|TUR|TURK)\b/i, fr: /^\s*[\[|(]?\s*(FR|FRA)\b/i, hi: /^\s*[\[|(]?\s*(IN|HI|HIN|IND)\b/i };
+  function keeper(q, type) {
+    var yr = str(q.yr), mr = type === 'live' ? 0 : Number(q.minr) || 0, mk = MARKS[str(q.mk)], hd = str(q.hd) === '1', now = new Date().getFullYear(), yf = null;
+    if (type === 'live') yr = '';
+    if (/^\d{4}$/.test(yr)) yf = function (y) { return y === yr; };
+    else if (yr === 'recent') yf = function (y) { return Number(y) >= now - 2; };
+    else if (/^\d{3}0s$/.test(yr)) { var d0 = Number(yr.slice(0, 4)); yf = function (y) { return Number(y) >= d0 && Number(y) < d0 + 10; }; }
+    else if (yr === 'old') yf = function (y) { return y && Number(y) < 2000; };
+    if (!yf && !mr && !mk && !hd) return null;
+    return function (x) {
+      return (!yf || yf(String(Y(x)))) && (!mr || R(x) >= mr) && (!hd || /\b(4K|UHD|2160p?)\b/i.test(x.n)) &&
+        (!mk || mk.test(x.n) || (q.mk === 'ar' && !/^\s*[\[|(]?\s*[A-Z]{2,4}\s*[-:|]/.test(x.n) && /[\u0600-\u06ff]{3}/.test(x.n)));
+    };
+  }
+  /* no words, only filters: the whole list through them */
+  function browseList(L, q, keep, n) {
+    var sort = SORTS[str(q.sort)] ? q.sort : 'new', S = sortFilter(L, sort), out = [];
+    for (var i = 0; i < S.length && out.length < n; i++) if (!ADULT_T.test(S[i].n) && (!keep || keep(S[i]))) out.push([i, S[i]]);
+    return out;
+  }
+  function resort(hits, sort) { return SORTS[str(sort)] ? hits.slice().sort(function (a, b) { return SORTS[sort](a[1], b[1]); }) : hits; }
+  function searchListOne(L, term, lang, keep, max) {
     var F = foldedOf(L), words = term.split(' ').filter(Boolean), hits = [];
     var score = function (f, i) {
       var sc = f === term ? 0 : f.indexOf(term) === 0 ? 1 : (' ' + f).indexOf(' ' + term) >= 0 ? 2 : f.indexOf(term) >= 0 ? 3 : 4;
       return sc * 10 + langRank(L[i].n, lang) * 2 - Math.min(1.9, ((Number(Y(L[i])) || 1990) - 1990) / 20) + (ADULT_T.test(L[i].n) ? 100 : 0);
     };
     var extra = function (f) { return Math.min(8, Math.max(0, f.split(' ').length - words.length)); };
-    for (var i = 0; i < F.length && hits.length < 4000; i++) { var f = F[i]; if (words.every(function (w) { return f.indexOf(w) >= 0; })) hits.push([score(f, i), i]); }
+    for (var i = 0; i < F.length && hits.length < 4000; i++) { var f = F[i]; if (words.every(function (w) { return f.indexOf(w) >= 0; }) && (!keep || keep(L[i]))) hits.push([score(f, i), i]); }
     if (hits.length < 12) {
       var seen = new Set(hits.map(function (h) { return h[1]; })), tight = term.replace(/ /g, '');
       for (var k = 0; k < F.length && hits.length < 400; k++) {
-        if (seen.has(k)) continue;
+        if (seen.has(k) || (keep && !keep(L[k]))) continue;
         var fk = F[k];
         if (fk.replace(/ /g, '').indexOf(tight) >= 0) { hits.push([40 + extra(fk) * 3 + score(fk, k) % 10, k]); continue; }
         var ws = fk.split(' ');
@@ -140,14 +162,14 @@
       }
     }
     hits.sort(function (x, y) { return x[0] - y[0]; });
-    return hits.slice(0, 60).map(function (h) { return [h[0], L[h[1]]]; });
+    return hits.slice(0, max || 60).map(function (h) { return [h[0], L[h[1]]]; });
   }
-  function searchScored(L, term, lang) {
+  function searchScored(L, term, lang, keep, max) {
     var al = aliasTerm(term);
-    if (!al) return searchListOne(L, term, lang);
+    if (!al) return searchListOne(L, term, lang, keep, max);
     var seen = new Set();
-    return searchListOne(L, term, lang).concat(searchListOne(L, al, lang)).sort(function (x, y) { return x[0] - y[0]; })
-      .filter(function (h) { if (seen.has(h[1])) return false; seen.add(h[1]); return true; }).slice(0, 60);
+    return searchListOne(L, term, lang, keep, max).concat(searchListOne(L, al, lang, keep, max)).sort(function (x, y) { return x[0] - y[0]; })
+      .filter(function (h) { if (seen.has(h[1])) return false; seen.add(h[1]); return true; }).slice(0, max || 60);
   }
   function pickHero(L, t, n, lang) {
     var now = new Date().getFullYear(), seen = new Set(), out = [], copies = new Map(), best = new Map();
@@ -708,12 +730,15 @@
       L = sortFilter(L, q.sort, q.yr, q.minr);
       return { total: L.length, partial: partial, items: L.slice(off, off + lim).map(function (x) { return pub(x, t); }) };
     }
-    async function search(term0, lang) {
-      var term = foldText(term0), out = {};
+    async function search(term0, lang, q) {
+      q = q || {};
+      var term = foldText(term0), out = {}, any = str(q.any) === '1', max = Math.min(240, int(q.lim) || 60);
       for (var t of ['live', 'vod', 'series']) {
-        var L = [];
+        var L = [], keep = keeper(q, t);
+        if (q.only && q.only !== t) { out[t] = []; continue; }
+        if (term.length < 2 && any) { try { out[t] = browseList(await shownList(t), q, keep, max).map(function (h) { return pub(h[1], t); }); } catch (e) { out[t] = []; } continue; }
         if (term.length >= 2) { try { L = await shownList(t); } catch (e) { L = []; } }
-        out[t] = term.length >= 2 ? searchScored(L, term, lang).map(function (h) { return pub(h[1], t); }) : [];
+        out[t] = term.length >= 2 ? resort(searchScored(L, term, lang, keep, max), q.sort).map(function (h) { return pub(h[1], t); }) : [];
       }
       return out;
     }
@@ -1124,6 +1149,29 @@
       return { url: u, alts: [u], hls: /\.m3u8(\?|$)/i.test(u), live: t === 'live', ext: m ? m[1].toLowerCase() : '', lazy: true };
     }
 
+    /* the posters of the whole list, a page at a time, for our server to fetch ahead (only films and series added after
+       `after`). Only when the list is already here (never asks the provider for it), and never an address that carries
+       the account: its user, password or box address, a login in the link, or a playlist's own server. */
+    async function posters(after, off, lim) {
+      if (kind === 'stalker') return { u: [], next: -1, top: 0 };
+      if (kind !== 'm3u' && !(lists.vod && lists.vod.v && lists.series && lists.series.v)) return { wait: 1 };
+      var A = (await shownList('vod')).concat(await shownList('series')), out = [], seen = {}, top = 0, k;
+      var own = [user, pass, enc(user), enc(pass)].filter(function (x) { return x && x.length >= 3; }), mine = '';
+      if (kind === 'm3u') { var h = /^https?:\/\/([^\/?#]+)/i.exec(m3uUrl || (hosts[0] || '')); mine = h ? h[1].toLowerCase() : '-'; }
+      function plain(u) {
+        if (!/^https?:\/\//i.test(u) || u.length > 1000 || /\/\/[^\/?#]*@/.test(u) || /[?&](username|password|pass|token|mac|auth|key)=/i.test(u)) return false;
+        if (mine && (mine === '-' || u.toLowerCase().indexOf('//' + mine) >= 0)) return false;
+        return !own.some(function (x) { return u.indexOf(x) >= 0; });
+      }
+      for (k = 0; k < A.length; k++) if (A[k].a > top) top = A[k].a;
+      for (k = off; k < A.length && out.length < lim; k++) {
+        var x = A[k], u = str(x.i).trim();
+        if ((after && !(x.a > after)) || !u || seen[u] || ADULT.test(x.n) || !plain(u)) continue;
+        seen[u] = 1; out.push(u);
+      }
+      return { u: out, next: k < A.length ? k : -1, top: top };
+    }
+
     var refAt = 0;
     async function refresh(go) {
       var T = ['live', 'vod', 'series'];
@@ -1149,9 +1197,10 @@
         case '/api/refresh': return refresh(q.go === '1');
         case '/api/cats': checkType(t); return { items: await cats(t, q.raw === '1') };
         case '/api/items': return items(t, q.cat || '', int(q.off), Math.min(300, Math.max(1, int(q.lim) || 120)), q);
-        case '/api/search': return search(q.q || '', q.lang || '');
+        case '/api/search': return search(q.q || '', q.lang || '', q);
         case '/api/hero': return hero(q.lang || '');
         case '/api/alts': return alts(t, q.id || '', q.lang || '');
+        case '/api/posters': return posters(int(q.after), Math.max(0, int(q.off)), Math.min(2000, int(q.lim) || 1000));
         case '/api/doctor': return doctor();
         case '/api/vod': return vod(q.id || '');
         case '/api/series': return series(q.id || '');
@@ -1267,21 +1316,30 @@
         L = sortFilter(L, q.sort, q.yr, q.minr);
         return { total: L.length, partial: partial, items: L.slice(off, off + lim).map(function (x) { return pubM(x, t); }) };
       }
+      if (p === '/api/posters') {   // one account after the other: the place is <account> × 10 million + its own place
+        var po = Math.max(0, int(q.off)), pk = Math.floor(po / 1e7);
+        if (pk >= E.length) return { u: [], next: -1, top: 0 };
+        var pr = await fwd(pk, p, { off: String(po % 1e7) });
+        if (pr.wait) return pr;
+        return { u: pr.u, next: pr.next >= 0 ? pk * 1e7 + pr.next : pk + 1 < E.length ? (pk + 1) * 1e7 : -1, top: pr.top };
+      }
       if (p === '/api/hero') {
         var hr = await Promise.all([joined('vod', 300), joined('series', 300)]), lg = str(lang).slice(0, 2).toLowerCase();
         return { items: heroMix(pickHero(hr[0].L, 'vod', 9, lg), pickHero(hr[1].L, 'series', 6, lg)).map(function (h) { var o = pubM(h.x, h.t); o.y = Y(h.x); return { t: h.t, it: o }; }) };
       }
       if (p === '/api/search') {
-        var term = foldText(q.q);
-        if (term.length < 2) return { live: [], vod: [], series: [] };
+        var term = foldText(q.q), any = str(q.any) === '1' && term.length < 2, max = Math.min(240, int(q.lim) || 60);
+        if (term.length < 2 && !any) return { live: [], vod: [], series: [] };
         var outs = {};
         for (var ty of ['live', 'vod', 'series']) {
+          if (q.only && q.only !== ty) { outs[ty] = []; continue; }
+          var keep = keeper(q, ty), srt = SORTS[str(q.sort)] ? q.sort : any ? 'new' : '';
           var per = await Promise.all(E.map(function (e) { return e.shownList(ty).catch(function () { return []; }); }));
           var hits = [], seen = new Set();
-          per.forEach(function (Lk, k) { searchScored(Lk, term, lang).forEach(function (h) { hits.push([h[0], k, h[1]]); }); });
-          hits.sort(function (x, y) { return x[0] - y[0]; });
+          per.forEach(function (Lk, k) { (any ? browseList(Lk, q, keep, max) : searchScored(Lk, term, lang, keep, max)).forEach(function (h) { hits.push([h[0], k, h[1]]); }); });
+          hits.sort(function (x, y) { return srt ? SORTS[srt](x[2], y[2]) : x[0] - y[0]; });
           outs[ty] = [];
-          for (var h of hits) { var d = dupKey(h[2], ty === 'live'); if (seen.has(d)) continue; seen.add(d); outs[ty].push(pubM(tagK(h[1], h[2]), ty)); if (outs[ty].length >= 60) break; }
+          for (var h of hits) { var d = dupKey(h[2], ty === 'live'); if (seen.has(d)) continue; seen.add(d); outs[ty].push(pubM(tagK(h[1], h[2]), ty)); if (outs[ty].length >= max) break; }
         }
         return outs;
       }

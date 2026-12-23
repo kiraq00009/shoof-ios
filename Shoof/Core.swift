@@ -275,6 +275,41 @@ final class Img {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
+    private static var telling = ""
+    /// tells our server which posters this list holds (the whole list once, then only what was added since; the whole list
+    /// again every 20 days), so it has them ready for everyone. Plain picture addresses only: the engine leaves out any
+    /// that carry the account.
+    static func tellPosters() {
+        guard let id = Store.cur, telling != id, let root = SchemeHandler.libraryRoot("ri") else { return }
+        telling = id
+        let now = Int(Date().timeIntervalSince1970), key = "posters:" + id
+        let v = (Store.d.array(forKey: key) as? [Int]) ?? []
+        let again = v.count == 2 && now - v[1] < 20 * 86400
+        let after = again ? v[0] : 0, full = again ? v[1] : now
+        var top = after, waits = 0
+        func step(_ off: Int) {
+            guard Store.cur == id else { telling = ""; return }
+            Api.call("/api/posters?lim=1000&after=\(after)&off=\(off)") { st, j in
+                guard st == 200 else { telling = ""; return }
+                if j["wait"] != nil {
+                    waits += 1
+                    if waits > 8 { telling = "" } else { DispatchQueue.main.asyncAfter(deadline: .now() + 15) { step(off) } }
+                    return
+                }
+                top = max(top, (j["top"] as? NSNumber)?.intValue ?? 0)
+                let next = (j["next"] as? NSNumber)?.intValue ?? -1, u = (j["u"] as? [String]) ?? []
+                let go = { if next >= 0 { step(next) } else { Store.d.set([min(top, now), full], forKey: key) } }
+                guard !u.isEmpty, let body = try? JSONSerialization.data(withJSONObject: ["u": u]) else { go(); return }
+                var req = URLRequest(url: root); req.httpMethod = "POST"; req.httpBody = body
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+                URLSession.shared.dataTask(with: req) { _, r, _ in
+                    let ok = (r as? HTTPURLResponse)?.statusCode == 200
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if ok { go() } else { telling = "" } }
+                }.resume()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { step(0) }
+    }
     /// `wide`: a backdrop across the screen; everything else is a card
     static func url(_ s: String, wide: Bool = false) -> URL? {
         guard !s.isEmpty else { return nil }

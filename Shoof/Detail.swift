@@ -13,8 +13,26 @@ private func hoursMins(_ raw: String) -> String {
     if m <= 0 { return "" }
     return m >= 60 ? L.t("ap_hm", ["h": "\(m / 60)", "m": "\(m % 60)"]) : L.t("mins", ["n": "\(m)"])
 }
+private let genreAr: [String: String] = [
+    "action": "أكشن", "adventure": "مغامرة", "animation": "رسوم متحرّكة", "anime": "أنمي", "comedy": "كوميديا",
+    "crime": "جريمة", "documentary": "وثائقي", "drama": "دراما", "family": "عائلي", "fantasy": "فانتازيا",
+    "history": "تاريخي", "horror": "رعب", "music": "موسيقى", "musical": "غنائي", "mystery": "غموض",
+    "romance": "رومانسي", "science fiction": "خيال علمي", "sci-fi": "خيال علمي", "scifi": "خيال علمي", "sci fi": "خيال علمي",
+    "tv movie": "فيلم تلفزيوني", "thriller": "إثارة", "suspense": "تشويق", "war": "حرب", "western": "ويسترن",
+    "biography": "سيرة ذاتيّة", "sport": "رياضة", "sports": "رياضة", "kids": "أطفال", "children": "أطفال",
+    "reality": "واقعي", "reality-tv": "واقعي", "talk": "حواري", "talk-show": "حواري", "news": "أخبار",
+    "soap": "مسلسل طويل", "short": "قصير", "film-noir": "نوار", "game-show": "مسابقات", "politics": "سياسة",
+    "action & adventure": "أكشن ومغامرة", "sci-fi & fantasy": "خيال علمي وفانتازيا", "war & politics": "حرب وسياسة"
+]
+/// the provider's kinds, in Arabic when the app is; a word the table does not know stays as it came
 private func genreList(_ g: String) -> [String] {
-    Array(g.components(separatedBy: CharacterSet(charactersIn: ",،/|")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(4))
+    var out: [String] = []
+    for x in g.components(separatedBy: CharacterSet(charactersIn: ",،/|;")) {
+        let w = x.trimmingCharacters(in: .whitespaces); if w.isEmpty { continue }
+        let n = L.lang == "ar" ? (genreAr[w.lowercased()] ?? w) : w
+        if !out.contains(n) { out.append(n) }
+    }
+    return Array(out.prefix(4))
 }
 /// what the provider itself writes in the title («4K», «HDR», «Atmos», «مدبلج», «مترجم»): nothing is guessed
 private func provTags(_ s: String) -> [String] {
@@ -94,6 +112,7 @@ final class DetailHead: UIView {
         row2.axis = .horizontal; row2.spacing = 10; row2.alignment = .center; row2.isHidden = true
         prog.progressTintColor = Theme.acc; prog.trackTintColor = UIColor(white: 1, alpha: 0.19); prog.isHidden = true
         plot.font = Theme.font(15); plot.textColor = Theme.tx2; plot.numberOfLines = 4; plot.isHidden = true
+        plot.isUserInteractionEnabled = true; plot.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(storyTap)))
 
         let txt = UIStackView(arrangedSubviews: [title, kicker, meta, genreScroll, plot, row1, row2, prog, tagScroll])
         txt.axis = .vertical; txt.spacing = 8; txt.alignment = .fill
@@ -163,7 +182,13 @@ final class DetailHead: UIView {
             tags.addArrangedSubview(c)
         }
         tagScroll.isHidden = tg.isEmpty
-        plot.text = story; plot.isHidden = story.isEmpty
+        setStory(story)
+    }
+    func setStory(_ s: String) { plot.text = s; plot.isHidden = s.isEmpty }
+    /// a story longer than its four lines opens whole with a tap, and folds back with another
+    @objc private func storyTap() {
+        plot.numberOfLines = plot.numberOfLines == 0 ? 4 : 0
+        UIView.animate(withDuration: 0.2) { self.superview?.layoutIfNeeded() }
     }
     /// the big play button, then the rest (text pills, and square icon buttons); a phone gives the play button its own line
     func buttons(_ main: UIButton?, _ rest: [(v: UIView, icon: Bool)]) {
@@ -494,6 +519,11 @@ final class MovieVC: UIViewController {
             let facts: [(String, String)] = [(L.t("director"), j["director"] as? String ?? ""), (L.t("genre"), g.joined(separator: "، ")),
                                              (L.t("year"), year), (L.t("duration"), dur), (L.t("rating"), r > 0 ? String(format: "%.1f / 10", r) : "")]
             if let v = factsView(story, facts) { s.tabs.put("det", L.t("details"), v, order: s.order) }
+            ArStory.find(series: false, name: name, year: String(year.prefix(4)), now: story) { [weak s] ar in
+                guard let s = s else { return }
+                s.head.setStory(ar)
+                if let v = factsView(ar, facts) { s.tabs.put("det", L.t("details"), v, order: s.order) }
+            }
             let trailer = j["trailer"] as? String ?? ""
             if !trailer.isEmpty {
                 let art = (j["back"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (j["poster"] as? String ?? s.it.i)
@@ -622,6 +652,11 @@ final class SeriesVC: UIViewController {
                                              (L.t("rating"), r > 0 ? String(format: "%.1f / 10", r) : ""),
                                              (L.t("season"), s.seasons.isEmpty ? "" : "\(nSe)"), (L.t("episodes"), nEps > 0 ? "\(nEps)" : "")]
             if let v = factsView(story, facts) { s.tabs.put("info", L.t("ap_info"), v, order: s.order) }
+            ArStory.find(series: true, name: name, year: String(year.prefix(4)), now: story) { [weak s] ar in
+                guard let s = s else { return }
+                s.head.setStory(ar)
+                if let v = factsView(ar, facts) { s.tabs.put("info", L.t("ap_info"), v, order: s.order) }
+            }
             if let c = castLine(j["cast"] as? String ?? "") { s.tabs.put("cast", L.t("cast"), c, order: s.order) }
             if s.flat.isEmpty { s.state.empty() }
             NewEps.saw(s.sh.id, j)                           // its new episodes have been seen now
@@ -874,4 +909,34 @@ final class SeriesVC: UIViewController {
         return line
     }
     func playFirst() { if !flat.isEmpty { Play.episodes(show: sh, eps: flat, index: 0, from: 0) } }
+}
+
+/// In Arabic: a story the provider wrote in another language gives way to an Arabic one, when our server finds one.
+/// Only the title and the year go out, never the account.
+enum ArStory {
+    private static var mem: [String: String] = [:]
+    /// false when the library's title is from another year: a different one with a similar name
+    private static func sameYear(_ name: String, _ a: String, _ b: String) -> Bool {
+        if !b.isEmpty && name.contains("(\(b))") { return true }
+        guard let x = Int(a), let y = Int(b.prefix(4)) else { return true }
+        return abs(x - y) <= 1
+    }
+    static func isArabic(_ s: String) -> Bool { s.unicodeScalars.contains { $0.value >= 0x0600 && $0.value <= 0x06FF } }
+    static func find(series: Bool, name: String, year: String, now: String, _ done: @escaping (String) -> Void) {
+        guard L.lang == "ar", !name.isEmpty, !isArabic(now), let root = SchemeHandler.libraryRoot("tm"),
+              var c = URLComponents(url: root, resolvingAgainstBaseURL: false) else { return }
+        c.queryItems = [URLQueryItem(name: "t", value: series ? "tv" : "movie"), URLQueryItem(name: "q", value: name),
+                        URLQueryItem(name: "y", value: year), URLQueryItem(name: "lang", value: "ar")]
+        c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let u = c.url else { return }
+        let key = u.absoluteString
+        if let m = mem[key] { if !m.isEmpty { done(m) }; return }
+        var req = URLRequest(url: u); req.timeoutInterval = 25; req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { d, _, _ in
+            guard let d = d, let j = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any], j["err"] == nil else { return }
+            let p = (j["plot"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let ar = isArabic(p) && sameYear(name, year, Eps.str(j["year"])) ? p : ""
+            DispatchQueue.main.async { mem[key] = ar; if !ar.isEmpty { done(ar) } }
+        }.resume()
+    }
 }
